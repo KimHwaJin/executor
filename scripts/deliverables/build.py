@@ -22,7 +22,7 @@ REFERENCE = Path("dev_docs/api-reference")
 FONT = "맑은 고딕"
 # Submitted as a deck: the PDF comes from the .pptx, not from the Markdown.
 # Other .pptx files are extra copies of a document and are not converted.
-DECKS = {"08-운영자-매뉴얼"}
+DECKS = {"07-사용자-매뉴얼", "08-운영자-매뉴얼"}
 # Appended to a document as appendices: (document stem, [(title, file)]).
 APPENDICES = {
     "03-프로그램-명세서": [
