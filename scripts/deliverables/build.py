@@ -6,6 +6,7 @@ The two workbooks come from schema.py and programs.py; this script only
 converts them to PDF.
 """
 
+import re
 import subprocess
 from pathlib import Path
 
@@ -21,7 +22,7 @@ REFERENCE = Path("dev_docs/api-reference")
 FONT = "맑은 고딕"
 # Submitted as a deck: the PDF comes from the .pptx, not from the Markdown.
 # Other .pptx files are extra copies of a document and are not converted.
-DECKS = {"08-운영자-매뉴얼"}
+DECKS = {"07-사용자-매뉴얼", "08-운영자-매뉴얼"}
 # Appended to a document as appendices: (document stem, [(title, file)]).
 APPENDICES = {
     "03-프로그램-명세서": [
@@ -40,6 +41,10 @@ def run(*command: str, cwd: Path | None = None) -> None:
 
 def markdown(source: Path) -> str:
     text = source.read_text(encoding="utf-8")
+    # Parts kept only in the Markdown (the ERD as text) stay out of Word.
+    text = re.sub(
+        r"<!-- md-only:start -->.*?<!-- md-only:end -->", "", text, flags=re.S
+    )
     for title, file in APPENDICES.get(source.stem, []):
         body = (REFERENCE / file).read_text(encoding="utf-8")
         # The reference's own title becomes the appendix title.
