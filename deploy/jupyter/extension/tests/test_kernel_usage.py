@@ -1,15 +1,21 @@
+import asyncio
 import subprocess
 import sys
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
-from executor_resource_extension.kernel_usage import StepUsage, kernel_usages
+from executor_resource_extension.kernel_usage import (
+    StepUsage,
+    StepUsages,
+    kernel_usages,
+)
 
 MIB = 1 << 20
 
 pytestmark = pytest.mark.skipif(
-    not Path("/proc/self/clear_refs").exists(), reason="Needs Linux /proc"
+    not Path("/proc/self/status").exists(), reason="Needs Linux /proc"
 )
 
 # A stand-in kernel: each stdin line is one "Step" it runs.
@@ -61,20 +67,46 @@ def _children(pid: int) -> list[int]:
     return [int(child) for child in path.read_text().split()]
 
 
-def test_step_peak_covers_only_the_step(
+def test_step_peak_is_the_peak_the_step_raised(
+    kernel: subprocess.Popen[str],
+) -> None:
+    usage = StepUsage(kernel.pid)
+    _run(kernel, "alloc 64")
+    _run(kernel, "free")
+    step = usage.finish()
+
+    assert step["peak_memory_bytes"] >= 64 * MIB
+    assert step["cpu_seconds"] >= 0
+
+
+def test_step_peak_below_an_earlier_peak_is_the_highest_sample(
     kernel: subprocess.Popen[str],
 ) -> None:
     # An earlier Step's peak must not show up in a later one.
     _run(kernel, "alloc 200")
     _run(kernel, "free")
 
-    usage = StepUsage(kernel.pid)
-    _run(kernel, "alloc 64")
-    _run(kernel, "free")
-    step = usage.finish()
+    async def step() -> dict[str, Any]:
+        usage = StepUsages(interval_seconds=0.01).start(kernel.pid)
+        _run(kernel, "alloc 64")
+        await asyncio.sleep(0.2)
+        _run(kernel, "free")
+        return usage.finish()
 
-    assert 64 * MIB <= step["peak_memory_bytes"] < 200 * MIB
-    assert step["cpu_seconds"] >= 0
+    assert 64 * MIB <= asyncio.run(step())["peak_memory_bytes"] < 200 * MIB
+
+
+def test_sampling_ends_with_the_last_step(
+    kernel: subprocess.Popen[str],
+) -> None:
+    async def run() -> bool:
+        usages = StepUsages(interval_seconds=0.01)
+        usage = usages.start(kernel.pid)
+        del usage
+        await asyncio.sleep(0.2)
+        return usages._sampling is None
+
+    assert asyncio.run(run())
 
 
 def test_step_cpu_seconds_counts_kernel_work(

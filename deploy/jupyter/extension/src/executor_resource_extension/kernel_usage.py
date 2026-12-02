@@ -9,15 +9,16 @@ per process, so a kernel with children reads high, never low.
 
 from __future__ import annotations
 
+import asyncio
 import os
+import time
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
+from weakref import WeakSet
 
 PROC_ROOT = Path("/proc")
 _CLOCK_TICKS = os.sysconf("SC_CLK_TCK")
-# Writing 5 to clear_refs resets a process's peak RSS (VmHWM) to its RSS now.
-_RESET_PEAK = "5"
 
 
 def kernel_pid(kernel: Any) -> int | None:
@@ -36,7 +37,7 @@ def kernel_usages(
     usages = {}
     for kernel_id, pid in pids.items():
         tree = _tree(pid, processes, children)
-        rss = [_status_bytes(proc, member, "VmRSS:") for member in tree]
+        rss = [_memory(proc, member)[0] for member in tree]
         usages[kernel_id] = {
             "process_count": len(tree) or None,
             "memory_bytes": _total(rss),
@@ -46,30 +47,49 @@ def kernel_usages(
 
 
 class StepUsage:
-    """Peak memory and CPU time of one kernel from creation to finish()."""
+    """Peak memory and CPU time of one kernel from creation to finish().
+
+    Linux keeps one peak (VmHWM) per process for its whole life; resetting
+    it needs Linux 4.0. So a peak that rose during the Step is the Step's,
+    and a process whose peak did not rise reports its highest RSS seen:
+    at creation, at each sample() and at finish().
+    """
 
     def __init__(self, pid: int | None, proc: Path = PROC_ROOT) -> None:
         self._pid = pid
         self._proc = proc
+        self._peak_before: dict[int, int | None] = {}
+        self._highest_rss: dict[int, int] = {}
         processes = _processes(proc)
         tree = _tree(pid, processes, _children(processes))
         self._cpu_before = _cpu_seconds(processes, tree)
-        # Without a reset the peak would cover the kernel's whole life.
-        self._peak_reset = bool(tree) and all(
-            _reset_peak(proc, member) for member in tree
-        )
+        for member in tree:
+            rss, self._peak_before[member] = _memory(proc, member)
+            self._see(member, rss)
+
+    def sample(
+        self,
+        processes: Mapping[int, tuple[int, int]],
+        children: Mapping[int, list[int]],
+    ) -> None:
+        for member in _tree(self._pid, processes, children):
+            self._see(member, _memory(self._proc, member)[0])
 
     def finish(self) -> dict[str, Any]:
         processes = _processes(self._proc)
         tree = _tree(self._pid, processes, _children(processes))
-        peaks = [_status_bytes(self._proc, pid, "VmHWM:") for pid in tree]
+        peaks: list[int | None] = []
+        for member in tree:
+            rss, peak = _memory(self._proc, member)
+            self._see(member, rss)
+            # A child started during the Step has spent its whole life in it.
+            before = self._peak_before.get(member, 0)
+            rose = peak is not None and before is not None and peak > before
+            peaks.append(peak if rose else self._highest_rss.get(member))
         cpu_after = _cpu_seconds(processes, tree)
         return {
-            # Processes that ended during the Step take their peak with them;
-            # children started during it report their whole, in-Step life.
-            "peak_memory_bytes": (
-                _total(peaks) if self._peak_reset and tree else None
-            ),
+            # Processes that ended during the Step take their peak with them.
+            "peak_memory_bytes": _total(peaks),
             # A child moving out of the tree takes its time with it.
             "cpu_seconds": (
                 round(max(0.0, cpu_after - self._cpu_before), 3)
@@ -77,6 +97,54 @@ class StepUsage:
                 else None
             ),
         }
+
+    def _see(self, pid: int, rss: int | None) -> None:
+        if rss is not None and rss > self._highest_rss.get(pid, 0):
+            self._highest_rss[pid] = rss
+
+
+class StepUsages:
+    """Measure running Steps, sampling all of them from one /proc scan."""
+
+    def __init__(
+        self, proc: Path = PROC_ROOT, interval_seconds: float = 1.0
+    ) -> None:
+        self._proc = proc
+        self._interval_seconds = interval_seconds
+        # Weak: a Step is sampled for as long as its recording holds it.
+        self._running: WeakSet[StepUsage] = WeakSet()
+        self._sampling: asyncio.Task[None] | None = None
+
+    def start(self, pid: int | None) -> StepUsage:
+        usage = StepUsage(pid, self._proc)
+        self._running.add(usage)
+        if self._sampling is None:
+            self._sampling = asyncio.create_task(self._sample())
+        return usage
+
+    async def _sample(self) -> None:
+        try:
+            pause = self._interval_seconds
+            while True:
+                await asyncio.sleep(pause)
+                if not self._running:
+                    return
+                started = time.monotonic()
+                await asyncio.to_thread(self._scan, tuple(self._running))
+                # A crowded /proc is scanned less often: sampling stays
+                # under about 1% of one CPU.
+                pause = max(
+                    self._interval_seconds,
+                    100 * (time.monotonic() - started),
+                )
+        finally:
+            self._sampling = None
+
+    def _scan(self, usages: tuple[StepUsage, ...]) -> None:
+        processes = _processes(self._proc)
+        children = _children(processes)
+        for usage in usages:
+            usage.sample(processes, children)
 
 
 def _processes(proc: Path) -> dict[int, tuple[int, int]]:
@@ -135,22 +203,17 @@ def _cpu_seconds(
     return round(sum(processes[pid][1] for pid in members) / _CLOCK_TICKS, 3)
 
 
-def _status_bytes(proc: Path, pid: int, key: str) -> int | None:
+def _memory(proc: Path, pid: int) -> tuple[int | None, int | None]:
+    """A process's RSS now and its peak RSS, in bytes."""
+
+    found: dict[str, int] = {}
     try:
         for line in (proc / str(pid) / "status").read_text().splitlines():
-            if line.startswith(key):
-                return int(line.split()[1]) * 1024
+            if line.startswith(("VmRSS:", "VmHWM:")):
+                found[line[:5]] = int(line.split()[1]) * 1024
     except (OSError, ValueError, IndexError):
         pass
-    return None
-
-
-def _reset_peak(proc: Path, pid: int) -> bool:
-    try:
-        (proc / str(pid) / "clear_refs").write_text(_RESET_PEAK)
-    except OSError:
-        return False
-    return True
+    return found.get("VmRSS"), found.get("VmHWM")
 
 
 def _total(values: list[int | None]) -> int | None:

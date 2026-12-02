@@ -26,7 +26,11 @@ from executor_resource_extension.kernel_state import (
     exit_reason,
     memory_limit_events,
 )
-from executor_resource_extension.kernel_usage import StepUsage, kernel_pid
+from executor_resource_extension.kernel_usage import (
+    StepUsage,
+    StepUsages,
+    kernel_pid,
+)
 
 COMPLETED = "COMPLETED"
 # Expired journals are looked for at most this often, not on every request.
@@ -84,6 +88,7 @@ class ExecutionJournals:
         # instance it was opened for.
         self._clients: dict[str, tuple[str, Any]] = {}
         self._clients_in_use: set[str] = set()
+        self._usages = StepUsages()
         self._next_cleanup = 0.0
         self._root.mkdir(parents=True, exist_ok=True)
 
@@ -140,10 +145,9 @@ class ExecutionJournals:
             except FileExistsError:
                 self._release_client(kernel_id, client, kept, reusable=True)
                 return False
-            # Only the request that owns the journal resets the kernel's
-            # peak. No await between the header and the code: a journal
-            # always has a recording behind it.
-            usage = StepUsage(kernel_pid(kernel))
+            # No await between the header and the code: a journal always
+            # has a recording behind it.
+            usage = self._usages.start(kernel_pid(kernel))
             message_id = client.execute(
                 code,
                 silent=False,
