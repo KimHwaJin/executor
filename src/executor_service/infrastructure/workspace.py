@@ -10,6 +10,7 @@ from nbformat.v4.nbbase import random_cell_id
 
 from executor_service.domain.enums import RuntimeType
 from executor_service.domain.models import Execution
+from executor_service.domain.tenants import user_storage_path
 
 SAFE_SEGMENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$")
 
@@ -21,6 +22,7 @@ class WorkspacePathError(ValueError):
 @dataclass(frozen=True, slots=True)
 class ExecutionWorkspace:
     runtime_relative_path: str
+    owner_path: str
     notebook_path: str
     reports_path: str
     artifacts_path: str
@@ -32,12 +34,13 @@ class WorkspaceManager:
     """Build safe Runtime-relative paths without touching an Executor filesystem."""
 
     def plan(self, execution: Execution) -> ExecutionWorkspace:
+        owner_path = user_storage_path(
+            _segment(execution.tenant_id, "tenant_id"),
+            _segment(execution.user_id, "user_id"),
+        )
         relative = "/".join(
             (
-                "tenants",
-                _segment(execution.tenant_id, "tenant_id"),
-                "users",
-                _segment(execution.user_id, "user_id"),
+                owner_path,
                 "projects",
                 _segment(execution.project_id or "unscoped", "project_id"),
                 "sessions",
@@ -48,6 +51,7 @@ class WorkspaceManager:
         )
         return ExecutionWorkspace(
             runtime_relative_path=relative,
+            owner_path=owner_path,
             notebook_path=f"{relative}/notebooks/execution.ipynb",
             reports_path=f"{relative}/reports",
             artifacts_path=f"{relative}/artifacts",

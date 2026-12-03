@@ -46,13 +46,19 @@ def manifest_runtime_path(raw: str, workspace: ExecutionWorkspace) -> str:
             "PV manifest path contains an unsafe segment or character."
         )
     path = PurePosixPath(raw)
-    if path.is_absolute() or (path.parts and path.parts[0] == "tenants"):
-        return raw
-    if not path.parts or any(part in {"", ".", ".."} for part in path.parts):
+    if path.is_absolute() or not path.parts:
         raise ArtifactRegistrationError(
-            "PV manifest path contains an unsafe segment."
+            "PV manifest path must be relative to the workspace "
+            "or start with tenants/."
         )
-    return f"{workspace.runtime_relative_path}/{path.as_posix()}"
+    if path.parts[0] != "tenants":
+        return f"{workspace.runtime_relative_path}/{path.as_posix()}"
+    # User code writes the manifest, so it may name only its own user's files.
+    if not path.is_relative_to(workspace.owner_path):
+        raise ArtifactRegistrationError(
+            "PV manifest path is outside the Execution user's storage."
+        )
+    return path.as_posix()
 
 
 def validate_s3_uri(uri: str) -> None:

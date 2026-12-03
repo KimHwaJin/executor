@@ -192,6 +192,7 @@ async def test_kernel_plot_with_spaces_and_unicode(
             driver,
             ExecutionWorkspace(
                 runtime_relative_path=workspace,
+                owner_path=workspace,
                 notebook_path=f"{workspace}/notebooks/execution.ipynb",
                 reports_path=f"{workspace}/reports",
                 artifacts_path=f"{workspace}/artifacts",
@@ -217,7 +218,7 @@ async def test_kernel_plot_with_spaces_and_unicode(
             )
         assert downloaded_range == original[:16]
         with pytest.raises(
-            RuntimeError, match="Path must not contain parent traversal"
+            RuntimeError, match="Path must not contain an empty"
         ):
             await driver.file_metadata(f"{workspace}/../{path}")
     finally:

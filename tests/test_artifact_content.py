@@ -95,13 +95,15 @@ def _service(
         execution_id=uuid4(),
         status=status,
         storage_type=storage_type,
-        relative_path="users/u/artifacts/report.bin",
+        relative_path="tenants/acme/users/u/artifacts/report.bin",
         size_bytes=len(content),
         checksum_sha256="a" * 64,
         name="report.bin",
         media_type="application/octet-stream",
     )
     execution = SimpleNamespace(
+        tenant_id="acme",
+        user_id="u",
         runtime_type=RuntimeType.JUPYTER,
         runtime_target_id=target_id,
         runtime_pool=pool,
@@ -134,11 +136,16 @@ async def test_artifact_content_streams_full_and_single_range() -> None:
         assert await _read(partial.body) == b"2345"
         assert partial.byte_range.length == 4
     assert streamer.calls == [
-        (RuntimeType.JUPYTER, target_id, "users/u/artifacts/report.bin", None),
         (
             RuntimeType.JUPYTER,
             target_id,
-            "users/u/artifacts/report.bin",
+            "tenants/acme/users/u/artifacts/report.bin",
+            None,
+        ),
+        (
+            RuntimeType.JUPYTER,
+            target_id,
+            "tenants/acme/users/u/artifacts/report.bin",
             "bytes=2-5",
         ),
     ]
@@ -196,6 +203,10 @@ async def test_empty_artifact_has_empty_full_body_and_rejects_range() -> None:
         {"storage_type": ArtifactStorageType.S3},
         {"status": ArtifactStatus.DELETED},
         {"relative_path": "../secret"},
+        {"relative_path": "tenants/acme/users/u/../other/secret"},
+        {"relative_path": "tenants/acme/users/other/artifacts/secret"},
+        {"relative_path": "tenants/rival/users/u/artifacts/secret"},
+        {"relative_path": "/workspace/pv/tenants/acme/users/u/a"},
         {"relative_path": None},
     ],
 )

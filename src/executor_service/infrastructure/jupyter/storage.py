@@ -1,9 +1,7 @@
 """Jupyter notebook, workspace, and artifact storage APIs."""
 
 from contextlib import AbstractAsyncContextManager
-from pathlib import PurePosixPath
 from typing import Any
-from urllib.parse import quote
 from uuid import UUID
 
 from executor_service.domain.runtime import (
@@ -180,44 +178,30 @@ class JupyterStorageClient:
 
     async def read_notebook(self, path: str) -> dict[str, Any]:
         response = await self._transport.request(
-            "GET",
-            f"/api/contents/{contents_path(path)}",
-            params={"content": 1},
+            "POST",
+            "/executor/storage/notebooks/read",
+            json={"notebook_path": path},
+            timeout=self._transport.storage_timeout_seconds,
         )
         try:
-            payload = response.json()
-            content = payload.get("content")
-            if payload.get("type") != "notebook" or not isinstance(
-                content, dict
-            ):
+            notebook = response.json()["notebook"]
+            if not isinstance(notebook, dict):
                 raise TypeError("content is not a notebook")
-            return content
-        except (TypeError, ValueError) as exc:
+            return notebook
+        except (KeyError, TypeError, ValueError) as exc:
             raise RuntimeDriverError(
                 "Jupyter Notebook response is invalid."
             ) from exc
 
     async def write_text(self, path: str, content: str) -> None:
         await self._transport.request(
-            "PUT",
-            f"/api/contents/{contents_path(path)}",
-            json={"type": "file", "format": "text", "content": content},
+            "POST",
+            "/executor/storage/files/write",
+            json={"path": path, "content": content},
+            timeout=self._transport.storage_timeout_seconds,
         )
 
     def open_file(
         self, path: str, range_header: str | None
     ) -> AbstractAsyncContextManager[RuntimeFileContent]:
         return self._transport.open_file(path, range_header)
-
-
-def contents_path(path: str) -> str:
-    pure = PurePosixPath(path)
-    if (
-        pure.is_absolute()
-        or not pure.parts
-        or any(part in {"", ".", ".."} for part in pure.parts)
-    ):
-        raise RuntimeDriverError(
-            "Runtime storage path must be a safe relative path."
-        )
-    return "/".join(quote(part, safe="") for part in pure.parts)

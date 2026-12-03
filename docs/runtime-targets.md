@@ -54,7 +54,9 @@ GET /executor/resource-status
 POST /executor/storage/workspaces/prepare
 POST /executor/storage/artifacts/snapshot
 POST /executor/storage/files/metadata
+POST /executor/storage/files/write
 POST /executor/storage/manifests/read
+POST /executor/storage/notebooks/read
 Authorization: token <JUPYTER_TOKEN>
 ```
 

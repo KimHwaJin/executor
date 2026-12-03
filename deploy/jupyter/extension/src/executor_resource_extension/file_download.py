@@ -6,9 +6,9 @@ import asyncio
 import hashlib
 import logging
 import os
-import stat
-from pathlib import Path
+from collections.abc import Callable
 from threading import Event
+from typing import BinaryIO
 
 CHUNK_SIZE = 1024 * 1024
 logger = logging.getLogger(__name__)
@@ -52,7 +52,7 @@ def parse_range(value: str | None, size: int) -> tuple[int, int, bool]:
 
 
 class OpenedFileDownload:
-    """Own one descriptor until close; never reopen the path during a read.
+    """Own one opened file until close; never reopen its path during a read.
 
     Atomic path replacement leaves this reader on the original file on
     POSIX filesystems. In-place modification is detected on a best-effort
@@ -61,16 +61,14 @@ class OpenedFileDownload:
 
     def __init__(
         self,
-        path: Path,
+        open_file: Callable[[], BinaryIO],
         range_header: str | None,
         cancelled: Event | None = None,
     ) -> None:
         self._cancelled = cancelled or Event()
-        self._file = path.open("rb")
+        self._file = open_file()
         try:
             info = os.fstat(self._file.fileno())
-            if not stat.S_ISREG(info.st_mode):
-                raise OSError("Download target is not a regular file.")
             self.size = info.st_size
             self._modified_ns = info.st_mtime_ns
             self.start, self.end, self.partial = parse_range(
@@ -145,14 +143,14 @@ class OpenedFileDownload:
 
 
 async def open_download(
-    path: Path, range_header: str | None
+    open_file: Callable[[], BinaryIO], range_header: str | None
 ) -> OpenedFileDownload:
     """Do not lose an opened descriptor if hashing outlives its HTTP task."""
     for attempt in range(2):
         cancelled = Event()
         task = asyncio.create_task(
             asyncio.to_thread(
-                OpenedFileDownload, path, range_header, cancelled
+                OpenedFileDownload, open_file, range_header, cancelled
             )
         )
         try:

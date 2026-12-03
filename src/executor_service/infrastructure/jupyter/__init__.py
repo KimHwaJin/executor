@@ -34,7 +34,6 @@ from executor_service.infrastructure.jupyter.sessions import (
 )
 from executor_service.infrastructure.jupyter.storage import (
     JupyterStorageClient,
-    contents_path,
 )
 from executor_service.infrastructure.jupyter.transport import (
     JupyterHttpTransport,
@@ -181,8 +180,6 @@ class JupyterRuntimeDriver:
 _as_output_record = as_output_record
 
 
-_contents_path = contents_path
-
 __all__ = [
     "JupyterHttpTransport",
     "JupyterKernelExecutor",
@@ -191,5 +188,4 @@ __all__ = [
     "JupyterSessionClient",
     "JupyterStorageClient",
     "as_output_record",
-    "contents_path",
 ]

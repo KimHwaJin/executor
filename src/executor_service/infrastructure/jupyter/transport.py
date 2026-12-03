@@ -22,8 +22,9 @@ _SAFE_STORAGE_REASONS = frozenset(
         "Path must not be empty.",
         "Path must use forward slash separators.",
         "Path contains a control character.",
-        "Path must not contain parent traversal.",
-        "Path escapes the Jupyter root directory.",
+        "Path must be relative to the Jupyter root.",
+        "Path must not contain an empty, '.' or '..' segment.",
+        "Path crosses a symbolic link or a file.",
         "Path is not a file.",
     }
 )

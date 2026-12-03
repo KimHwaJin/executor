@@ -137,8 +137,14 @@ variables, or credentials.
 
 The authenticated extension prepares workspaces, creates the initial notebook, snapshots
 Runtime-produced artifacts, computes file metadata and SHA-256 on the Jupyter side, and reads
-append-only artifact manifests. Notebook reads use Jupyter's standard Contents API;
-Executor-managed notebook writes use the extension's `prepare` and `project` endpoints below.
+append-only artifact manifests. Executor reads a notebook through `notebooks/read`, writes one
+through the `prepare` and `project` endpoints below, and writes Agent-authored text through
+`files/write`; it does not use Jupyter's Contents API, which follows symbolic links.
+
+Every path is relative to the Jupyter root and is opened one directory at a time without
+following a symbolic link, so a link that user code plants in its workspace cannot make these
+endpoints read or write another user's file. A path that crosses a link answers `422`; an
+Artifact snapshot leaves links out.
 File scans and hashing run in a worker thread so they do not block Jupyter's server event loop;
 Executor applies `JUPYTER_STORAGE_TIMEOUT_SECONDS` (default 300) to these potentially slower calls.
 
@@ -155,8 +161,8 @@ document may require a reload. Complete Step outputs are not stored separately b
 Agents never receive the Jupyter token and do not call extension-internal endpoints.
 The file-content operation streams the current whole file (`200`) when Range is omitted, or an
 inclusive single byte range (`206`). Invalid ranges return `416` and the current file size.
-Executor uses it for registered PV Artifact downloads; it rejects absolute paths, traversal, and
-non-files. This route is internal and is not a replacement for the public Artifact API.
+Executor uses it for registered PV Artifact downloads; it rejects absolute paths, traversal,
+symbolic links, and non-files. This route is internal and is not a replacement for the public Artifact API.
 
 The handler opens the file **before** obtaining its size (`fstat`). Size, SHA-256, range validation
 and body reads use that same descriptor, held until download completion/disconnect. SHA-256 is

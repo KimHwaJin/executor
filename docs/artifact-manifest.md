@@ -41,7 +41,7 @@ that Step and links them to the current Execution, Attempt, Step, Skill, and Too
 {
   "storage_type": "PV",
   "artifact_type": "DATASET",
-  "path": "/workspace/pv/users/user-1/datasets/processed/asset-1/data.parquet",
+  "path": "tenants/acme/users/user-1/datasets/processed/asset-1/data.parquet",
   "name": "daily-processed-data",
   "description": "Preprocessed daily manufacturing data",
   "external_parent_asset_id": "raw-daily-asset-id",
@@ -52,14 +52,16 @@ that Step and links them to the current Execution, Attempt, Step, Skill, and Too
 }
 ```
 
-PV paths are interpreted and verified by the Jupyter Runtime storage extension. They may be:
+A PV path names a file of the Execution's own user. It may be:
 
-- absolute Jupyter paths under `/workspace/pv`;
-- root-relative paths beginning with `tenants/`;
-- paths relative to the current execution workspace.
+- a path relative to the current execution workspace;
+- a root-relative path below that user's storage, `tenants/{tenant}/users/{user}/`, for a result
+  written outside the workspace.
 
-Symlinks and normalized paths are resolved before validation. Anything outside the configured PV
-root is rejected. Jupyter reads the file and computes its actual byte size, MIME type, and SHA-256
+User code writes the Manifest, so Executor refuses an absolute path and a `tenants/` path of
+another tenant or user, and the Jupyter Runtime storage extension refuses a path that crosses a
+symbolic link. A refused entry fails registration like any other invalid entry. Jupyter reads
+the file and computes its actual byte size, MIME type, and SHA-256
 checksum; Executor persists the returned metadata and never opens the PV file locally.
 
 ## S3 entry

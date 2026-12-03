@@ -11,7 +11,6 @@ from unittest.mock import patch
 from executor_resource_extension.storage import (
     RuntimeStorage,
     StoragePathError,
-    _atomic_json_write,
 )
 
 
@@ -97,7 +96,9 @@ class RuntimeStorageTests(unittest.TestCase):
             plot.write_bytes(b"plot")
 
             snapshot = storage.snapshot(workspace)
-            metadata = storage.file_metadata(plot.as_posix())
+            metadata = storage.file_metadata(
+                f"{workspace}/artifacts/plots/chart.png"
+            )
             checkpoint_directory_exists = checkpoint_directory.is_dir()
             reports_directory_exists = reports_directory.is_dir()
             datasets_directory_exists = datasets_directory.is_dir()
@@ -139,28 +140,154 @@ class RuntimeStorageTests(unittest.TestCase):
 
     def test_rejects_paths_outside_jupyter_root(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            storage = RuntimeStorage(root)
-            with self.assertRaises(StoragePathError):
-                storage.prepare_workspace("../escape")
-            with self.assertRaises(StoragePathError):
-                storage.file_metadata("/etc/passwd")
-            with self.assertRaises(StoragePathError):
-                storage.resolve_file("../escape")
+            storage = RuntimeStorage(directory)
+            for path in ("../escape", "/etc/passwd", "a//b", "a/./b", ""):
+                with self.subTest(path=path):
+                    with self.assertRaises(StoragePathError):
+                        storage.prepare_workspace(path)
+                    with self.assertRaises(StoragePathError):
+                        storage.file_metadata(path)
+                    with self.assertRaises(StoragePathError):
+                        storage.open_file(path)
 
-    def test_resolves_download_file_only_below_jupyter_root(self) -> None:
+    def test_opens_only_regular_files(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             storage = RuntimeStorage(root)
             file_path = root / "users/u1/artifacts/plots/chart.png"
             file_path.parent.mkdir(parents=True)
             file_path.write_bytes(b"png")
+            os.mkfifo(root / "users/u1/pipe")
 
-            resolved = storage.resolve_file(
+            with storage.open_file(
                 "users/u1/artifacts/plots/chart.png"
+            ) as opened:
+                content = opened.read()
+            with self.assertRaises(StoragePathError):
+                storage.open_file("users/u1/artifacts/plots")
+            with self.assertRaises(StoragePathError):
+                storage.open_file("users/u1/pipe")
+            with self.assertRaises(FileNotFoundError):
+                storage.open_file("users/u1/missing")
+
+        self.assertEqual(content, b"png")
+
+    def test_reads_and_writes_text_and_notebooks(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            storage = RuntimeStorage(root)
+            workspace = "users/u1/projects/p1/sessions/s1/executions/e1"
+            storage.prepare_workspace(workspace)
+            notebook = {"cells": [], "metadata": {}, "nbformat": 4}
+            storage.project_notebook(
+                notebook_path=f"{workspace}/notebooks/execution.ipynb",
+                notebook=notebook,
             )
 
-            self.assertEqual(resolved, file_path.resolve())
+            read = storage.read_notebook(
+                f"{workspace}/notebooks/execution.ipynb"
+            )
+            written = storage.write_text(
+                f"{workspace}/reports/summary.md", "# 요약"
+            )
+            report = (root / workspace / "reports/summary.md").read_text(
+                encoding="utf-8"
+            )
+            (root / workspace / "notebooks/execution.ipynb").write_text("[")
+            with self.assertRaises(StoragePathError):
+                storage.read_notebook(f"{workspace}/notebooks/execution.ipynb")
+            with self.assertRaises(FileNotFoundError):
+                storage.write_text(f"{workspace}/missing/summary.md", "x")
+
+        self.assertEqual(read, {"notebook": notebook})
+        self.assertEqual(written, {"path": f"{workspace}/reports/summary.md"})
+        self.assertEqual(report, "# 요약")
+
+
+class SymbolicLinkTests(unittest.TestCase):
+    """User code can plant links in its workspace; none is followed."""
+
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.storage = RuntimeStorage(self.root)
+        self.own = "tenants/a/users/alice/executions/e1"
+        self.storage.prepare_workspace(self.own)
+        other = "tenants/b/users/bob/executions/e2"
+        self.storage.prepare_workspace(other)
+        self.secret = self.root / other / "artifacts/other/secret.csv"
+        self.secret.write_text("bob-secret")
+        self.other_notebook = self.root / other / "notebooks/execution.ipynb"
+        self.other_notebook.write_text("{}")
+
+    def test_linked_files_are_not_listed_or_read(self) -> None:
+        link = self.root / self.own / "artifacts/plots/x.csv"
+        link.symlink_to(self.secret)
+        (self.root / self.own / "artifacts/plots/real.csv").write_text("mine")
+
+        snapshot = self.storage.snapshot(self.own)
+
+        self.assertEqual(
+            [file["path"] for file in snapshot["files"]],
+            [f"{self.own}/artifacts/plots/real.csv"],
+        )
+        for read in (self.storage.open_file, self.storage.file_metadata):
+            with self.assertRaises(StoragePathError):
+                read(f"{self.own}/artifacts/plots/x.csv")
+
+    def test_linked_directories_are_not_entered(self) -> None:
+        (self.root / self.own / "artifacts/linked").symlink_to(
+            self.secret.parent, target_is_directory=True
+        )
+
+        snapshot = self.storage.snapshot(self.own)
+
+        self.assertEqual(snapshot["files"], [])
+        with self.assertRaises(StoragePathError):
+            self.storage.open_file(f"{self.own}/artifacts/linked/secret.csv")
+        with self.assertRaises(StoragePathError):
+            self.storage.write_text(
+                f"{self.own}/artifacts/linked/secret.csv", "overwritten"
+            )
+        self.assertEqual(self.secret.read_text(), "bob-secret")
+
+    def test_linked_manifest_is_not_read(self) -> None:
+        manifest = self.root / self.own / "artifacts/manifest.jsonl"
+        manifest.symlink_to(self.secret)
+
+        self.assertEqual(self.storage.snapshot(self.own)["manifest_size"], 0)
+        with self.assertRaises(StoragePathError):
+            self.storage.read_manifest(self.own, 0)
+
+    def test_linked_notebook_is_not_read_and_is_replaced_by_a_write(
+        self,
+    ) -> None:
+        notebook_path = f"{self.own}/notebooks/execution.ipynb"
+        (self.root / notebook_path).symlink_to(self.other_notebook)
+
+        with self.assertRaises(StoragePathError):
+            self.storage.read_notebook(notebook_path)
+        self.storage.project_notebook(
+            notebook_path=notebook_path,
+            notebook={"cells": [], "metadata": {}, "nbformat": 4},
+        )
+
+        self.assertFalse((self.root / notebook_path).is_symlink())
+        self.assertEqual(self.other_notebook.read_text(), "{}")
+
+    def test_linked_workspace_is_not_prepared(self) -> None:
+        (self.root / "tenants/a/users/mallory").symlink_to(
+            self.root / "tenants/b/users/bob", target_is_directory=True
+        )
+
+        with self.assertRaises(StoragePathError):
+            self.storage.prepare_workspace(
+                "tenants/a/users/mallory/executions/e3"
+            )
+        self.assertFalse(
+            (self.root / "tenants/b/users/bob/executions/e3").exists()
+        )
 
 
 @unittest.skipUnless(
@@ -188,19 +315,32 @@ class NotebookPermissionTests(unittest.TestCase):
                 original_directory_mode = stat.S_IMODE(root.stat().st_mode)
 
                 def checked_replace(
-                    source: Path,
-                    target: Path,
+                    source: str,
+                    target: str,
+                    *,
+                    src_dir_fd: int,
+                    dst_dir_fd: int,
                     mode: int | None = original_mode,
+                    root: Path = root,
+                    path: Path = path,
                 ) -> None:
+                    temporary = root / source
                     self.assertEqual(
-                        stat.S_IMODE(source.stat().st_mode), 0o644
+                        stat.S_IMODE(temporary.stat().st_mode), 0o644
                     )
-                    self.assertEqual(json.loads(source.read_bytes()), document)
+                    self.assertEqual(
+                        json.loads(temporary.read_bytes()), document
+                    )
                     if mode is None:
-                        self.assertFalse(target.exists())
+                        self.assertFalse(path.exists())
                     else:
-                        self.assertEqual(target.read_bytes(), b"old notebook")
-                    replace(source, target)
+                        self.assertEqual(path.read_bytes(), b"old notebook")
+                    replace(
+                        source,
+                        target,
+                        src_dir_fd=src_dir_fd,
+                        dst_dir_fd=dst_dir_fd,
+                    )
 
                 old_umask = os.umask(0o077)
                 try:
@@ -208,7 +348,9 @@ class NotebookPermissionTests(unittest.TestCase):
                         "executor_resource_extension.storage.os.replace",
                         side_effect=checked_replace,
                     ) as replaced:
-                        _atomic_json_write(path, document)
+                        RuntimeStorage(root).write_text(
+                            "execution.ipynb", json.dumps(document)
+                        )
                     replaced.assert_called_once()
                 finally:
                     os.umask(old_umask)
@@ -243,7 +385,9 @@ class NotebookPermissionTests(unittest.TestCase):
                         ),
                         self.assertRaises(PermissionError),
                     ):
-                        _atomic_json_write(path, {"cells": []})
+                        RuntimeStorage(root).write_text(
+                            "execution.ipynb", "{}"
+                        )
                     if existing:
                         self.assertEqual(path.read_bytes(), b"old notebook")
                         self.assertEqual(

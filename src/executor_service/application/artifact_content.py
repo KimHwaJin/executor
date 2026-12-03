@@ -20,6 +20,7 @@ from executor_service.domain.runtime import (
     RuntimeFileRangeError,
     RuntimeFileUnavailableError,
 )
+from executor_service.domain.tenants import user_storage_path
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,8 +58,11 @@ class ArtifactContentService:
             raise ArtifactContentUnavailableError(
                 "Artifact storage path is missing."
             )
-        _validate_relative_path(artifact.relative_path)
         execution = await self._queries.execution(artifact.execution_id)
+        _require_owned_path(
+            artifact.relative_path,
+            user_storage_path(execution.tenant_id, execution.user_id),
+        )
         try:
             async with self._runtime_storage.open_file(
                 execution.runtime_type,
@@ -83,14 +87,18 @@ class ArtifactContentService:
             raise ArtifactContentUnavailableError(str(exc)) from exc
 
 
-def _validate_relative_path(value: str) -> None:
+def _require_owned_path(value: str, owner_path: str) -> None:
+    """Refuse a stored path that leaves the Execution user's storage.
+
+    Registration applies the same rule; this covers a row stored before it.
+    """
+
     path = PurePosixPath(value)
     if (
-        not value
-        or value.startswith("/")
-        or "\\" in value
-        or any(part in {"", ".", ".."} for part in path.parts)
+        "\\" in value
+        or ".." in path.parts
+        or not path.is_relative_to(owner_path)
     ):
         raise ArtifactContentUnavailableError(
-            "Artifact storage path is not a safe relative path."
+            "Artifact storage path is outside the Execution user's storage."
         )
