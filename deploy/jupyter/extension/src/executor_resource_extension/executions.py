@@ -90,7 +90,9 @@ class ExecutionJournals:
         self._clients_in_use: set[str] = set()
         self._usages = StepUsages()
         self._next_cleanup = 0.0
-        self._root.mkdir(parents=True, exist_ok=True)
+        # Journals hold every kernel's output: the server's alone.
+        self._root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self._root.chmod(0o700)
 
     @classmethod
     def from_environment(

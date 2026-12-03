@@ -57,7 +57,9 @@ ARG UV_VERSION
 RUN pip install --no-cache-dir --index-url "${UV_DEFAULT_INDEX}" "uv==${UV_VERSION}"
 
 # Deployment settings: override these with container environment variables.
-# ROOT_DIR must match the shared PVC mount path and be writable by UID 1000.
+# ROOT_DIR must match the shared PVC mount path. The volume must store each
+# UID and let root change ownership (no root_squash or all_squash): the
+# server checks this at start and refuses a volume that does not.
 # JUPYTER_TOKEN has no image default: inject a distinct token per server at
 # runtime, or start-jupyter.sh refuses to start. See README.md section 5.
 ENV JUPYTER_ROOT_DIR=/workspace/jupyter
@@ -117,11 +119,15 @@ RUN rm -rf /home/jovyan \
     && mkdir -p "${JUPYTER_ROOT_DIR}" /home/jovyan/.jupyter \
     && chown -R 1000:1000 "${JUPYTER_ROOT_DIR}" /home/jovyan
 
-COPY --chown=1000:1000 jupyter_server_config.py \
+# Root-owned: the root server loads it, and no kernel may rewrite it.
+COPY jupyter_server_config.py \
     /home/jovyan/.jupyter/jupyter_server_config.py
 COPY --chmod=755 start-jupyter.sh /usr/local/bin/start-jupyter
 
-USER 1000:1000
+# The server runs as root and starts each kernel under its user's own UID,
+# so no file here may hand a kernel more rights than that UID has.
+RUN find / -xdev -type f -perm /6000 -exec chmod a-s {} +
+
 WORKDIR "${JUPYTER_ROOT_DIR}"
 
 EXPOSE 8888

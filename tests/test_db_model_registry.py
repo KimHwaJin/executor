@@ -30,4 +30,5 @@ def test_public_module_registers_complete_model_metadata() -> None:
         "outbox_events",
         "runtime_target_purges",
         "runtime_targets",
+        "runtime_user_ids",
     }

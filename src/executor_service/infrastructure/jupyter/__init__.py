@@ -146,8 +146,12 @@ class JupyterRuntimeDriver:
             cells,
         )
 
-    async def prepare_workspace(self, workspace_path: str) -> None:
-        await self._storage.prepare_workspace(workspace_path)
+    async def prepare_workspace(
+        self, workspace_path: str, owner_path: str, owner_uid: int
+    ) -> None:
+        await self._storage.prepare_workspace(
+            workspace_path, owner_path, owner_uid
+        )
 
     async def artifact_snapshot(
         self, workspace_path: str

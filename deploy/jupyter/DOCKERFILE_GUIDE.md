@@ -137,20 +137,26 @@ jupyter_server_config.py는 이렇게 등록된 kernelspec만 허용하고 기�
 등 build-system 의존성도 Nexus에서 제공해야 한다.
 커스텀 자원·스토리지 API는 커널이 아닌 서버 3.12 프로세스에서 실행한다.
 
-## 6. 비-root 사용자와 권한
+## 6. 실행 사용자와 권한
 
 - `rm -rf /home/jovyan`: 이미지 빌드 내부의 기존 홈 정리. 배포 PVC가 아니다.
 - `groupadd --gid 1000`, `useradd --uid 1000`: 고정 UID/GID의 실행 사용자 생성.
 - `--create-home`, `--shell /bin/bash`: 홈과 터미널 셸 준비.
 - `mkdir -p`: 작업공간과 서버 설정 디렉토리 생성.
 - `chown -R`: 이미지 안의 작업공간·홈 소유권을 실행 사용자에게 부여.
-- `COPY --chown=1000:1000`: 설정 파일을 같은 사용자 소유로 복사.
+- `COPY jupyter_server_config.py`: 설정 파일은 root 소유로 둔다. root 서버가 읽는 파일을
+  커널이 고칠 수 없어야 한다.
 - `COPY --chmod=755`: 시작 스크립트에 읽기·실행 권한 부여.
-- `USER 1000:1000`: 이후 서버와 커널은 root가 아닌 사용자로 실행.
+- `USER` 지시문 없음: 서버는 root로 뜨고, 커널은 작업공간 소유자의 UID(100000 이상)로
+  내려서 실행한다. UID 1000 `jovyan` 계정은 로컬 compose 스택(`user: "1000:1000"`,
+  `JUPYTER_SHARED_KERNEL_UID=1`)용으로 남긴다.
+- `find / -xdev -perm /6000 -exec chmod a-s`: setuid·setgid 비트를 모두 제거해 커널이
+  자기 UID 이상의 권한을 얻을 길을 없앤다.
 - `WORKDIR`: 빌드 시 작업공간을 기본 작업 디렉토리로 지정.
 
 이미지 chown은 실제 PVC 권한을 보장하지 않는다. PVC가 마운트되면 기존 디렉토리가
-가려지므로 운영에서 UID/GID 1000의 읽기·쓰기·탐색 권한을 별도로 맞춘다.
+가려진다. 운영 PVC는 root의 chown을 허용하고 UID별 권한을 그대로 적용해야 하며
+(NFS라면 `root_squash`·`all_squash` 없음), 서버가 시작할 때 이를 직접 확인한다.
 `/opt/python`과 `/opt/venvs`는 root 소유이며 일반 사용자가 표준 환경을 수정하지 않는다.
 
 ## 7. 컨테이너 실행 및 변경 체크

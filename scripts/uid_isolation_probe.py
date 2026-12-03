@@ -20,8 +20,10 @@ import subprocess
 import sys
 import uuid
 
-OWNER = 20001
-OTHER = 20002
+# In the range Executor numbers users from (100000 + n), so a platform
+# that maps only low UIDs into the container fails here too.
+OWNER = 100_001
+OTHER = 100_002
 
 
 def _as_uid(uid: int, code: str) -> str:

@@ -44,7 +44,7 @@ async def main() -> None:
     )
     runtime_session_ids: list[str] = []
     try:
-        await gateway.prepare_workspace(relative_path)
+        await gateway.prepare_workspace(relative_path, "users/smoke", 100_000)
         await gateway.status()
         kernels = await gateway.supported_profiles()
         print("kernels:", kernels)

@@ -45,6 +45,7 @@ from executor_service.infrastructure.execution_worker.step_executor import (
 from executor_service.infrastructure.execution_worker.step_flow import (
     StepFlow,
 )
+from executor_service.infrastructure.runtime_user_ids import RuntimeUserIds
 from executor_service.infrastructure.workspace import WorkspaceManager
 from executor_service.settings import Settings
 
@@ -69,6 +70,7 @@ class ExecutionRunner:
         self._claimer = claimer
         self._finalizer = ExecutionRunFinalizer(session_factory, settings)
         operation_state = MultiOperationState(session_factory)
+        user_ids = RuntimeUserIds(session_factory)
         steps = StepFlow(
             settings,
             artifacts,
@@ -87,6 +89,7 @@ class ExecutionRunner:
             self._finalizer,
             driver_provider,
             steps,
+            user_ids,
         )
         self._multi = MultiExecutionRunner(
             result_store,
@@ -98,6 +101,7 @@ class ExecutionRunner:
             operation_state,
             driver_provider,
             steps,
+            user_ids,
         )
 
     async def run(self, execution_id: UUID) -> None:

@@ -14,6 +14,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
     Uuid,
 )
 from sqlalchemy.orm import Mapped, mapped_column, validates
@@ -182,4 +183,24 @@ class RuntimeTargetPurgeORM(Base):
         nullable=False,
         default=utc_now,
         onupdate=utc_now,
+    )
+
+
+class RuntimeUserIdORM(Base):
+    """One tenant's user, numbered once; rows are never changed or removed."""
+
+    __tablename__ = "runtime_user_ids"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id", "user_id", name="uq_runtime_user_ids_tenant_user"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(
+        Integer, primary_key=True, autoincrement=True
+    )
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    user_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), nullable=False, default=utc_now
     )

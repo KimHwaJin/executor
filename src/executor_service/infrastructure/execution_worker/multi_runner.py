@@ -56,6 +56,7 @@ from executor_service.infrastructure.execution_worker.types import (
 from executor_service.infrastructure.runtime_diagnostics import (
     log_runtime_failure,
 )
+from executor_service.infrastructure.runtime_user_ids import RuntimeUserIds
 from executor_service.infrastructure.workspace import WorkspaceManager
 
 logger = logging.getLogger(__name__)
@@ -75,6 +76,7 @@ class MultiExecutionRunner:
         operation_state: MultiOperationState,
         driver_provider: RuntimeDriverProvider,
         steps: StepFlow,
+        user_ids: RuntimeUserIds,
     ) -> None:
         self._result_store = result_store
         self._workspace = workspace
@@ -85,6 +87,7 @@ class MultiExecutionRunner:
         self._multi_operation_state = operation_state
         self._driver_provider = driver_provider
         self._steps = steps
+        self._user_ids = user_ids
 
     async def run(
         self,
@@ -108,9 +111,16 @@ class MultiExecutionRunner:
             if handover is not None:
                 taken_over = await self._step_executor.load_run(lease)
             else:
+                owner_uid = await self._user_ids.resolve(
+                    execution.tenant_id, execution.user_id
+                )
                 await run_runtime_operation(
                     "executor.runtime.workspace.prepare",
-                    driver.prepare_workspace(workspace.runtime_relative_path),
+                    driver.prepare_workspace(
+                        workspace.runtime_relative_path,
+                        workspace.owner_path,
+                        owner_uid,
+                    ),
                     execution_id=execution.id,
                     target_id=target.id,
                 )

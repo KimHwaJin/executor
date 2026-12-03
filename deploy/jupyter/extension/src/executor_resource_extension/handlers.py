@@ -213,9 +213,12 @@ class WorkspacePrepareHandler(StorageHandler):
     @web.authenticated
     async def post(self) -> None:
         try:
+            payload = self.payload()
             result = await asyncio.to_thread(
                 self.storage.prepare_workspace,
-                str(self.payload()["workspace_path"]),
+                str(payload["workspace_path"]),
+                str(payload["owner_path"]),
+                payload["owner_uid"],
             )
         except Exception as exc:
             self.write_storage_error(exc)

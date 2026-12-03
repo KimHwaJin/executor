@@ -163,13 +163,13 @@ async def test_kernel_plot_with_spaces_and_unicode(
     jupyter: LiveJupyter,
 ) -> None:
     driver = JupyterRuntimeDriver(jupyter.endpoint, jupyter.token)
-    workspace = f"filename-test-{uuid4().hex}"
+    workspace = f"filename-test/{uuid4().hex}"
     name = "histogram_eda__M2 MASK MACRO.max_val__histogram__70a10a10.png"
     relative = f"artifacts/plots/한글 폴더 (EDA)/{name}"
     path = f"{workspace}/{relative}"
     session_id = None
     try:
-        await driver.prepare_workspace(workspace)
+        await driver.prepare_workspace(workspace, "filename-test", 100_000)
         before = await driver.artifact_snapshot(workspace)
         session_id = await driver.start_session("default", workspace)
         await asyncio.wait_for(
@@ -325,7 +325,9 @@ async def test_real_notebook_download_after_report_and_manual_edits(
     driver = JupyterRuntimeDriver(jupyter.endpoint, jupyter.token)
     kernel: str | None = None
     try:
-        await driver.prepare_workspace(workspace)
+        await driver.prepare_workspace(
+            workspace, "users/download-test", 100_000
+        )
         kernel = await driver.start_session(profile, workspace)
         notebook = nbformat.v4.new_notebook()
         for index in range(7):

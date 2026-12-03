@@ -98,8 +98,10 @@ class InMemoryRuntimeStorage:
         cls.clock += 1
         cls.files[path] = (content, cls.clock)
 
-    async def prepare_workspace(self, workspace_path: str) -> None:
-        del workspace_path
+    async def prepare_workspace(
+        self, workspace_path: str, owner_path: str, owner_uid: int
+    ) -> None:
+        del workspace_path, owner_path, owner_uid
 
     async def artifact_snapshot(
         self, workspace_path: str

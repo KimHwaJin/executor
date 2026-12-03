@@ -288,7 +288,9 @@ async def test_runtime_storage_contract_uses_jupyter_server_apis() -> None:
         base_url="http://jupyter.invalid",
     )
     try:
-        await driver.prepare_workspace("users/u/executions/e")
+        await driver.prepare_workspace(
+            "users/u/executions/e", "users/u", 100_001
+        )
         snapshot = await driver.artifact_snapshot("users/u/executions/e")
         metadata = await driver.file_metadata(snapshot.files[0].path)
         manifest = await driver.read_manifest("users/u/executions/e", 0)

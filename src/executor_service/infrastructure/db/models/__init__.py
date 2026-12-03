@@ -44,6 +44,7 @@ from executor_service.infrastructure.db.models.receipts import (
 from executor_service.infrastructure.db.models.runtime import (
     RuntimeTargetORM,
     RuntimeTargetPurgeORM,
+    RuntimeUserIdORM,
 )
 
 __all__ = [
@@ -68,6 +69,7 @@ __all__ = [
     "OutboxEventORM",
     "RuntimeTargetORM",
     "RuntimeTargetPurgeORM",
+    "RuntimeUserIdORM",
     "enum_type",
     "execution_receipt_scope",
 ]

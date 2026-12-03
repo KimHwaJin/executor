@@ -72,10 +72,12 @@ class FailingRuntimeStorageDriver(InMemoryRuntimeStorage):
         cls.failure_point = failure_point
         cls.deleted_sessions = []
 
-    async def prepare_workspace(self, workspace_path: str) -> None:
+    async def prepare_workspace(
+        self, workspace_path: str, owner_path: str, owner_uid: int
+    ) -> None:
         if self.failure_point == "prepare_workspace":
             raise RuntimeDriverError("workspace prepare failed")
-        await super().prepare_workspace(workspace_path)
+        await super().prepare_workspace(workspace_path, owner_path, owner_uid)
 
     async def start_session(self, _runtime_profile: str, _path: str) -> str:
         return "storage-failure-kernel"

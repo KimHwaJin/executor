@@ -271,7 +271,11 @@ class RuntimeFileMetadata:
 
 
 class RuntimeStorage(Protocol):
-    async def prepare_workspace(self, workspace_path: str) -> None: ...
+    async def prepare_workspace(
+        self, workspace_path: str, owner_path: str, owner_uid: int
+    ) -> None:
+        """Create the workspace and give ``owner_path`` to ``owner_uid`` alone."""
+        ...
 
     async def artifact_snapshot(
         self, workspace_path: str

@@ -72,12 +72,12 @@ def test_manifest_names_only_its_own_users_storage() -> None:
 @pytest.mark.parametrize("name", NAMES)
 def test_snapshot_metadata_download_agree(tmp_path: Path, name: str) -> None:
     storage = RuntimeStorage(tmp_path)
-    storage.prepare_workspace("execution")
-    relative = f"execution/artifacts/plots/폴더 (EDA)/{name}"
+    storage.prepare_workspace("user/execution", "user", 100_001)
+    relative = f"user/execution/artifacts/plots/폴더 (EDA)/{name}"
     file = tmp_path / relative
     file.parent.mkdir()
     file.write_bytes(b"original content")
-    snapshot = storage.snapshot("execution")
+    snapshot = storage.snapshot("user/execution")
     assert [item["path"] for item in snapshot["files"]] == [relative]
     assert storage.file_metadata(relative)["size_bytes"] == 16
     with storage.open_file(relative) as opened:
@@ -105,12 +105,12 @@ def test_snapshot_cannot_follow_external_artifact_link(tmp_path: Path) -> None:
     root = tmp_path / "root"
     root.mkdir()
     storage = RuntimeStorage(root)
-    storage.prepare_workspace("execution")
+    storage.prepare_workspace("user/execution", "user", 100_001)
     outside = tmp_path / "private"
     outside.write_bytes(b"private")
-    relative = "execution/artifacts/plots/link.png"
+    relative = "user/execution/artifacts/plots/link.png"
     (root / relative).symlink_to(outside)
-    assert storage.snapshot("execution")["files"] == []
+    assert storage.snapshot("user/execution")["files"] == []
     for method in (storage.file_metadata, storage.open_file):
         with pytest.raises(StoragePathError, match="symbolic link"):
             method(relative)
@@ -130,11 +130,11 @@ def test_snapshot_rejects_forbidden_existing_names(
     tmp_path: Path, name: str
 ) -> None:
     storage = RuntimeStorage(tmp_path)
-    storage.prepare_workspace("execution")
-    relative = f"execution/artifacts/plots/{name}"
+    storage.prepare_workspace("user/execution", "user", 100_001)
+    relative = f"user/execution/artifacts/plots/{name}"
     (tmp_path / relative).write_bytes(b"plot")
     for method, argument in (
-        (storage.snapshot, "execution"),
+        (storage.snapshot, "user/execution"),
         (storage.file_metadata, relative),
         (storage.open_file, relative),
     ):
