@@ -60,7 +60,13 @@ POST /executor/storage/notebooks/read
 Authorization: token <JUPYTER_TOKEN>
 ```
 
-The endpoint uses the existing Jupyter authentication and returns aggregate resource data only:
+`workspaces/prepare` takes `workspace_path`, the `owner_path` of the user's folder
+(`tenants/{tenant}/users/{user}`) that contains it, and the `owner_uid` Executor assigned to that
+(tenant, user) pair. A root server gives the folder to that UID alone (mode `0700`) and starts the
+kernel under it, so one user's code cannot read another user's files; see "사용자 격리" in the
+[Jupyter image guide](../deploy/jupyter/README.md).
+
+The resource endpoint uses the existing Jupyter authentication and returns aggregate resource data only:
 
 ```json
 {

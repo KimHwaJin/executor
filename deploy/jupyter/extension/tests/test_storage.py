@@ -13,6 +13,8 @@ from executor_resource_extension.storage import (
     StoragePathError,
 )
 
+UID = 100_001
+
 
 class RuntimeStorageTests(unittest.TestCase):
     def test_prepares_user_notebook_without_runtime_output_metadata(
@@ -22,7 +24,7 @@ class RuntimeStorageTests(unittest.TestCase):
             root = Path(directory)
             storage = RuntimeStorage(root)
             workspace = "users/u1/projects/p1/sessions/s1/executions/e1"
-            storage.prepare_workspace(workspace)
+            storage.prepare_workspace(workspace, "users/u1", UID)
 
             result = storage.prepare_notebook(
                 workspace_path=workspace,
@@ -85,7 +87,7 @@ class RuntimeStorageTests(unittest.TestCase):
             root = Path(directory)
             storage = RuntimeStorage(root)
             workspace = "users/u1/projects/p1/sessions/s1/executions/e1"
-            prepared = storage.prepare_workspace(workspace)
+            prepared = storage.prepare_workspace(workspace, "users/u1", UID)
             checkpoint_directory = (
                 root / workspace / "notebooks/.ipynb_checkpoints"
             )
@@ -130,7 +132,7 @@ class RuntimeStorageTests(unittest.TestCase):
             root = Path(directory)
             storage = RuntimeStorage(root)
             workspace = "users/u1/projects/p1/sessions/s1/executions/e1"
-            storage.prepare_workspace(workspace)
+            storage.prepare_workspace(workspace, "users/u1", UID)
             manifest = root / workspace / "artifacts/manifest.jsonl"
             manifest.write_text("one\ntwo\n", encoding="utf-8")
 
@@ -144,7 +146,7 @@ class RuntimeStorageTests(unittest.TestCase):
             for path in ("../escape", "/etc/passwd", "a//b", "a/./b", ""):
                 with self.subTest(path=path):
                     with self.assertRaises(StoragePathError):
-                        storage.prepare_workspace(path)
+                        storage.prepare_workspace(path, "users", UID)
                     with self.assertRaises(StoragePathError):
                         storage.file_metadata(path)
                     with self.assertRaises(StoragePathError):
@@ -177,7 +179,7 @@ class RuntimeStorageTests(unittest.TestCase):
             root = Path(directory)
             storage = RuntimeStorage(root)
             workspace = "users/u1/projects/p1/sessions/s1/executions/e1"
-            storage.prepare_workspace(workspace)
+            storage.prepare_workspace(workspace, "users/u1", UID)
             notebook = {"cells": [], "metadata": {}, "nbformat": 4}
             storage.project_notebook(
                 notebook_path=f"{workspace}/notebooks/execution.ipynb",
@@ -213,9 +215,9 @@ class SymbolicLinkTests(unittest.TestCase):
         self.root = Path(directory.name)
         self.storage = RuntimeStorage(self.root)
         self.own = "tenants/a/users/alice/executions/e1"
-        self.storage.prepare_workspace(self.own)
+        self.storage.prepare_workspace(self.own, "tenants/a/users/alice", UID)
         other = "tenants/b/users/bob/executions/e2"
-        self.storage.prepare_workspace(other)
+        self.storage.prepare_workspace(other, "tenants/b/users/bob", UID + 1)
         self.secret = self.root / other / "artifacts/other/secret.csv"
         self.secret.write_text("bob-secret")
         self.other_notebook = self.root / other / "notebooks/execution.ipynb"
@@ -283,7 +285,9 @@ class SymbolicLinkTests(unittest.TestCase):
 
         with self.assertRaises(StoragePathError):
             self.storage.prepare_workspace(
-                "tenants/a/users/mallory/executions/e3"
+                "tenants/a/users/mallory/executions/e3",
+                "tenants/a/users/mallory",
+                UID,
             )
         self.assertFalse(
             (self.root / "tenants/b/users/bob/executions/e3").exists()

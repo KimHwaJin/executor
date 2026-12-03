@@ -122,8 +122,9 @@ kernelspec ID와 가상환경 경로(`/opt/venvs/<이름>`)가 된다. Dockerfil
    같은 스크립트가 각 커널을 서버에 kernelspec으로 등록하고 불필요한 기본 `python3`
    kernelspec을 제거한다. 허용 커널은 이렇게 등록된 커널뿐이며 기본 선택은 `default`다.
 4. 서버 가상환경에 `extension/`을 uv로 설치하고 확장을 활성화한다.
-5. UID/GID `1000:1000` 사용자를 만들고 설정 파일과 시작 스크립트를 복사한다.
-6. `${JUPYTER_ROOT_DIR}` 디렉토리를 생성하고 해당 사용자에게 권한을 부여한다.
+5. 설정 파일과 시작 스크립트를 복사하고 setuid·setgid 비트를 제거한다. 서버는 root로
+   실행되며 UID/GID `1000:1000` 사용자는 로컬 테스트 스택용으로만 남긴다.
+6. `${JUPYTER_ROOT_DIR}` 디렉토리를 생성한다.
    이미지의 기본 작업 디렉토리(`WORKDIR`)도 빌드 시 이 값을 사용한다.
 
 컨테이너 시작 시 `tini`가 `start-jupyter.sh`를 실행한다. 스크립트는 토큰과 루트 경로가
@@ -252,9 +253,9 @@ ENV JUPYTER_ROOT_DIR=/workspace/jupyter
 | `EXECUTOR_JOURNAL_DIR` | 선택. 실행 저널 위치. 기본 `/tmp/executor-journals`(컨테이너 로컬) |
 | `EXECUTOR_JOURNAL_MAX_BYTES` | 선택. 요청 하나의 저널 상한. 기본 `1073741824`(1GiB). 넘으면 `OUTPUT_LIMIT`로 끝남 |
 | `EXECUTOR_JOURNAL_RETENTION_SECONDS` | 선택. Executor가 지우지 않은 저널의 보존 시간. 기본 `86400` |
-| `UV_DEFAULT_INDEX` | 선택. Jupyter 터미널에서 PV 아래 사용자 환경을 만들 때 사용할 Nexus 주소. 표준 커널 빌드 인자와 별개의 런타임 주입값 |
+| `UV_DEFAULT_INDEX` | 선택. 커널 코드가 PV 아래 사용자 환경을 만들 때 사용할 Nexus 주소. 표준 커널 빌드 인자와 별개의 런타임 주입값. Jupyter 터미널은 꺼져 있다 |
 | 포트 | 기본 `8888`. Service 대상 포트도 일치시킴 |
-| 실행 사용자 | UID/GID `1000:1000`. PVC에 디렉토리·파일 생성 및 수정 권한 필요 |
+| 실행 사용자 | **root(UID 0)**. root가 아니면 시작을 거부한다. 아래 "사용자 격리" 참조 |
 | 시작 명령 | 이미지 ENTRYPOINT 그대로 사용 |
 | 서버 구성 | 서버별 replicas `1`, Executor가 접근할 수 있는 고유 Service 주소 |
 
@@ -299,6 +300,48 @@ Executor에서 REST 및 WebSocket으로 해당 서버에 접근할 수 있어야
 추가 환경이 필요한 사용자는 정책이 허용하는 경우에만 쓰기 가능한 PVC 경로 아래에 별도
 환경을 만든다. 표준 커널 패키지 변경은 항상 `pyproject.toml`, `uv.lock`, 이미지 재빌드로
 처리한다.
+
+### 사용자 격리: 서버는 root, 커널은 사용자 UID
+
+여러 테넌트의 사용자가 같은 PVC와 같은 Jupyter 서버를 쓰므로, 사용자 코드가 다른 사용자의
+파일을 읽지 못하게 운영체제 권한으로 막는다. 격리 단위는 (테넌트, 사용자) 쌍이다.
+
+- Executor가 (테넌트, 사용자)마다 UID를 하나 배정해 DB(`runtime_user_ids`)에 보관한다.
+  UID는 `100000 + 일련번호`이며 한 번 정해지면 바뀌지 않는다.
+- 작업공간 준비 요청이 오면 서버가 `tenants/{tenant}/users/{user}` 폴더를 그 UID 소유,
+  모드 `0700`으로 만든다. 그 위 폴더는 `0711`이라 지나갈 수는 있어도 목록은 볼 수 없다.
+- 커널은 작업공간 폴더 소유자의 UID로 실행된다(보조 그룹 없음). 소유자가 100000 미만인
+  폴더에서는 커널이 뜨지 않는다.
+- 커널의 `HOME`과 `TMPDIR`은 컨테이너 로컬 `/tmp/executor-kernels/homes/<UID>`(0700)다.
+  PVC의 폴더 구조는 바뀌지 않는다.
+- 서버가 쓰는 파일(노트북, 리포트)은 사용자 UID 소유가 되어 커널이 그대로 수정할 수 있다.
+- 커널은 서버 프로세스의 환경변수·메모리(`/proc`)와 다른 커널의 연결 파일을 읽지 못한다.
+- Jupyter 터미널은 꺼져 있다. 켜면 토큰을 가진 쪽이 root 셸을 얻는다.
+
+배포 조건:
+
+| 항목 | 값 |
+|---|---|
+| 컨테이너 사용자 | `runAsUser: 0`. `runAsNonRoot: true`와 `fsGroup`은 쓰지 않는다 |
+| capability | `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETUID`, `SETGID`, `KILL`이 있어야 한다. 그 밖은 drop 가능 |
+| `allowPrivilegeEscalation` | `false` 권장. 커널이 UID를 다시 올릴 수 없게 한다 |
+| PVC | UID를 그대로 저장·적용할 것. NFS는 `root_squash`·`all_squash` 없이 export |
+| Executor | 같은 릴리스의 Executor와 함께 배포(준비 요청에 소유자 경로와 UID가 추가됨) |
+
+서버는 시작할 때 PVC에 임시 폴더를 만들어 "한 UID의 0700 폴더를 다른 UID가 못 읽는지"를
+직접 확인하고, 실패하면 시작하지 않는다. PVC를 다른 스토리지로 바꿔 격리가 깨지는 경우도
+이 검사에서 걸린다. 배포 전 수동 확인은 저장소의 `scripts/uid_isolation_probe.py`를 쓴다.
+
+이전 릴리스가 만든 사용자 폴더(소유자 UID 1000)는 시작 시 `0700`으로 잠근다. 해당 사용자가
+다음 Execution을 시작하면 폴더 소유자가 그 사용자 UID로 바뀐다. 그 안의 예전 파일은
+소유자가 1000인 채로 남아 읽기만 된다. PVC를 옮길 때는 UID와 모드를 보존해야 한다
+(`rsync -a --numeric-ids` 등).
+
+같은 PVC를 다른 서비스가 다른 하위 경로로 함께 쓴다면, 그 서비스의 최상위 폴더도 자기
+UID 소유 `0700`으로 두어야 커널이 읽지 못한다.
+
+로컬 테스트 스택처럼 root로 띄울 수 없으면 `JUPYTER_SHARED_KERNEL_UID=1`을 준다. 이때는 모든
+커널이 서버와 같은 UID로 실행되어 사용자 간 격리가 없다. 운영에서는 쓰지 않는다.
 
 ### 자원 조회: cgroup v1/v2 자동 판별
 

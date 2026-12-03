@@ -57,6 +57,10 @@ Before deployment:
    executions; files and DB references are not moved automatically.
 5. Ensure all Jupyter servers mount their own common Jupyter PV. Executor must not mount or inspect
    that Jupyter PV; notebook and artifact access goes through Jupyter APIs.
+   Each Jupyter server runs as root (`runAsUser: 0`, no `fsGroup`) on a volume without
+   `root_squash` or `all_squash`, and runs every kernel under its user's own UID; see
+   "사용자 격리" in the [Jupyter image guide](../jupyter/README.md). Deploy that Jupyter image
+   together with this Executor release (migration `0018`).
 6. Replace the placeholder `AUTH_CLIENTS` hashes in `config.prd.yml` with the output of
    `python3 scripts/generate_api_keys.py prd` ([API Keys](../../docs/api-keys.md)). Hand each key
    to its caller out of band; only the hash ships in this image. During rotation list both

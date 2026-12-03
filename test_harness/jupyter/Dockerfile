@@ -128,6 +128,8 @@ COPY --chown=1000:1000 deploy/jupyter/jupyter_server_config.py \
     /home/jovyan/.jupyter/jupyter_server_config.py
 COPY --chmod=755 deploy/jupyter/start-jupyter.sh /usr/local/bin/start-jupyter
 
+# Local test image: one UID runs the server and every kernel.
+ENV JUPYTER_SHARED_KERNEL_UID=1
 USER 1000:1000
 WORKDIR /workspace/pv
 

@@ -70,11 +70,17 @@ class JupyterStorageClient:
             )
         return result
 
-    async def prepare_workspace(self, workspace_path: str) -> None:
+    async def prepare_workspace(
+        self, workspace_path: str, owner_path: str, owner_uid: int
+    ) -> None:
         await self._transport.request(
             "POST",
             "/executor/storage/workspaces/prepare",
-            json={"workspace_path": workspace_path},
+            json={
+                "workspace_path": workspace_path,
+                "owner_path": owner_path,
+                "owner_uid": owner_uid,
+            },
             timeout=self._transport.storage_timeout_seconds,
         )
 

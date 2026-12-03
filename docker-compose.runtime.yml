@@ -1,9 +1,15 @@
 name: executor-runtimes
 
+# Local stack only: every server runs as UID 1000 with
+# JUPYTER_SHARED_KERNEL_UID, so files in the bind-mounted workspace stay
+# owned by one host-visible UID and kernels are NOT isolated from each
+# other. A deployment runs the image as root, without that variable.
+
 services:
   # INTERACTIVE primary; registered in Executor as local-jupyter.
   jupyter:
     image: executor-jupyter:local
+    user: "1000:1000"
     # The delivered image. Building it needs the two Python source tarballs
     # in deploy/jupyter/python-sources/ (see the README there).
     build:
@@ -14,6 +20,7 @@ services:
       # The delivered image defaults to /workspace/jupyter; the local
       # workspace is mounted at /workspace/pv.
       JUPYTER_ROOT_DIR: /workspace/pv
+      JUPYTER_SHARED_KERNEL_UID: "1"
       EXECUTOR_RESOURCE_CPU_CORES: ${JUPYTER_RESOURCE_CPU_CORES:-2}
       EXECUTOR_RESOURCE_MEMORY_BYTES: ${JUPYTER_RESOURCE_MEMORY_BYTES:-4294967296}
     ports:
@@ -34,11 +41,13 @@ services:
   # INTERACTIVE secondary; registered as local-jupyter-secondary.
   jupyter-secondary:
     image: executor-jupyter:local
+    user: "1000:1000"
     environment:
       JUPYTER_TOKEN: ${JUPYTER_SECONDARY_TOKEN:-default}
       # The delivered image defaults to /workspace/jupyter; the local
       # workspace is mounted at /workspace/pv.
       JUPYTER_ROOT_DIR: /workspace/pv
+      JUPYTER_SHARED_KERNEL_UID: "1"
       EXECUTOR_RESOURCE_CPU_CORES: ${JUPYTER_RESOURCE_CPU_CORES:-2}
       EXECUTOR_RESOURCE_MEMORY_BYTES: ${JUPYTER_RESOURCE_MEMORY_BYTES:-4294967296}
     ports:
@@ -59,11 +68,13 @@ services:
   # BATCH primary; registered as local-jupyter-batch-primary.
   jupyter-batch-primary:
     image: executor-jupyter:local
+    user: "1000:1000"
     environment:
       JUPYTER_TOKEN: ${JUPYTER_BATCH_PRIMARY_TOKEN:-default}
       # The delivered image defaults to /workspace/jupyter; the local
       # workspace is mounted at /workspace/pv.
       JUPYTER_ROOT_DIR: /workspace/pv
+      JUPYTER_SHARED_KERNEL_UID: "1"
       EXECUTOR_RESOURCE_CPU_CORES: ${JUPYTER_RESOURCE_CPU_CORES:-2}
       EXECUTOR_RESOURCE_MEMORY_BYTES: ${JUPYTER_RESOURCE_MEMORY_BYTES:-4294967296}
     ports:
@@ -84,11 +95,13 @@ services:
   # BATCH secondary; registered as local-jupyter-batch-secondary.
   jupyter-batch-secondary:
     image: executor-jupyter:local
+    user: "1000:1000"
     environment:
       JUPYTER_TOKEN: ${JUPYTER_BATCH_SECONDARY_TOKEN:-default}
       # The delivered image defaults to /workspace/jupyter; the local
       # workspace is mounted at /workspace/pv.
       JUPYTER_ROOT_DIR: /workspace/pv
+      JUPYTER_SHARED_KERNEL_UID: "1"
       EXECUTOR_RESOURCE_CPU_CORES: ${JUPYTER_RESOURCE_CPU_CORES:-2}
       EXECUTOR_RESOURCE_MEMORY_BYTES: ${JUPYTER_RESOURCE_MEMORY_BYTES:-4294967296}
     ports:

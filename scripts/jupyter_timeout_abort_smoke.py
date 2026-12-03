@@ -60,7 +60,9 @@ async def main() -> None:
     )
     session_id: str | None = None
     try:
-        await driver.prepare_workspace(workspace)
+        await driver.prepare_workspace(
+            workspace, "users/timeout-smoke", 100_000
+        )
         session_id = await driver.start_session("default", workspace)
 
         await _expect_timeout(

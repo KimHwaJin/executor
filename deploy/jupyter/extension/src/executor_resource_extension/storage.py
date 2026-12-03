@@ -4,6 +4,10 @@ User code owns its workspace and can put a link anywhere in it, so every
 path is walked one directory at a time from the root with ``O_NOFOLLOW``
 and the file is used through the descriptor that walk opened. A path that
 crosses a link is refused, also when the link appears after a check.
+
+A server running as root also keeps users apart: each user's folder
+belongs to that user's UID alone (mode 0700), and what the server creates
+in it takes that UID. Any other server leaves ownership as it is.
 """
 
 from __future__ import annotations
@@ -29,8 +33,13 @@ ARTIFACT_DIRECTORIES = (
     "logs",
     "other",
 )
+# Only root can give a file away, so only a root server keeps users apart.
+_ISOLATES = os.geteuid() == 0
 _DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 _LINK_ERRORS = frozenset({errno.ELOOP, errno.ENOTDIR, errno.EMLINK})
+# Executor numbers users from here up; anything lower is a system account
+# or the UID that older releases ran every kernel under.
+MIN_USER_UID = 100_000
 
 
 class StoragePathError(ValueError):
@@ -41,17 +50,36 @@ class RuntimeStorage:
     def __init__(self, root_dir: str | Path) -> None:
         self._root = Path(root_dir).resolve()
 
-    def prepare_workspace(self, workspace_path: str) -> dict[str, str]:
+    def prepare_workspace(
+        self, workspace_path: str, owner_path: str, owner_uid: int
+    ) -> dict[str, str]:
+        """Create the workspace inside its user's folder.
+
+        As root, the folder at ``owner_path`` and the workspace in it are
+        given to ``owner_uid``, the folder is closed to everyone else, and
+        the folders above it can be passed through but not listed.
+        """
+
         workspace = _parts(workspace_path)
+        owner = _parts(owner_path)
+        if workspace[: len(owner)] != owner or workspace == owner:
+            raise StoragePathError("Workspace must be inside its owner path.")
+        if type(owner_uid) is not int or owner_uid < MIN_USER_UID:
+            raise StoragePathError(
+                f"Owner UID must be an integer of {MIN_USER_UID} or more."
+            )
         for relative in (
             "notebooks",
             "reports",
             *(f"artifacts/{name}" for name in ARTIFACT_DIRECTORIES),
         ):
-            with self._directory(
-                (*workspace, *relative.split("/")), create=True
-            ):
-                pass
+            os.close(
+                self._walk(
+                    (*workspace, *relative.split("/")),
+                    create=True,
+                    owner=(len(owner), owner_uid),
+                )
+            )
         return {
             "workspace_path": "/".join(workspace),
             "notebook_path": "/".join(
@@ -241,24 +269,57 @@ class RuntimeStorage:
             content = handle.read().decode("utf-8")
         return {"start": effective_start, "end": size, "content": content}
 
+    def open_directory(self, path: str) -> int:
+        """Open an existing directory; the caller closes the descriptor."""
+
+        return self._walk(_parts(path))
+
     @contextmanager
     def _directory(
         self, parts: tuple[str, ...] | list[str], *, create: bool = False
     ) -> Iterator[int]:
-        """Open the directory at ``parts`` below the root, link by link."""
-
-        descriptor = os.open(self._root, os.O_RDONLY | os.O_DIRECTORY)
+        descriptor = self._walk(parts, create=create)
         try:
-            for part in parts:
-                if create:
-                    with suppress(FileExistsError):
-                        os.mkdir(part, dir_fd=descriptor)
-                child = _open(part, _DIRECTORY, descriptor)
-                os.close(descriptor)
-                descriptor = child
             yield descriptor
         finally:
             os.close(descriptor)
+
+    def _walk(
+        self,
+        parts: tuple[str, ...] | list[str],
+        *,
+        create: bool = False,
+        owner: tuple[int, int] | None = None,
+    ) -> int:
+        """Open the directory at ``parts`` below the root, link by link.
+
+        ``owner`` is (the number of leading parts that name the user's
+        folder, that user's UID); it is applied only by a root server.
+        """
+
+        descriptor = os.open(self._root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            for depth, part in enumerate(parts, start=1):
+                created = False
+                if create:
+                    with suppress(FileExistsError):
+                        os.mkdir(part, dir_fd=descriptor)
+                        created = True
+                child = _open(part, _DIRECTORY, descriptor)
+                try:
+                    if _ISOLATES and owner is not None:
+                        _own(child, depth - owner[0], owner[1])
+                    elif _ISOLATES and created:
+                        _inherit_owner(child, descriptor)
+                except BaseException:
+                    os.close(child)
+                    raise
+                os.close(descriptor)
+                descriptor = child
+        except BaseException:
+            os.close(descriptor)
+            raise
+        return descriptor
 
     def _write(
         self, path: str, body: bytes, *, create_parents: bool = False
@@ -279,6 +340,8 @@ class RuntimeStorage:
                     handle.flush()
                     # The umask may have narrowed the new file's mode.
                     os.fchmod(handle.fileno(), 0o644)
+                    if _ISOLATES:
+                        _inherit_owner(handle.fileno(), directory)
                     os.fsync(handle.fileno())
                 # A link at the target is replaced, not followed.
                 os.replace(
@@ -320,6 +383,31 @@ def _open(name: str, flags: int, directory: int) -> int:
                 "Path crosses a symbolic link or a file."
             ) from exc
         raise
+
+
+def _own(directory: int, below_owner: int, uid: int) -> None:
+    """Set what a directory on the way to a workspace must have.
+
+    Above the user's folder: passable, not listable. The folder itself:
+    the user's alone. Below it: the user's. Unchanged directories, the
+    usual case, cost one ``fstat`` and no write.
+    """
+
+    info = os.fstat(directory)
+    mode = stat.S_IMODE(info.st_mode)
+    if below_owner < 0:
+        if mode != 0o711:
+            os.fchmod(directory, 0o711)
+        return
+    if (info.st_uid, info.st_gid) != (uid, uid):
+        os.fchown(directory, uid, uid)
+    if below_owner == 0 and mode != 0o700:
+        os.fchmod(directory, 0o700)
+
+
+def _inherit_owner(descriptor: int, parent: int) -> None:
+    info = os.fstat(parent)
+    os.fchown(descriptor, info.st_uid, info.st_gid)
 
 
 def _collect_files(

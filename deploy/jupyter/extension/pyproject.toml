@@ -12,5 +12,8 @@ dependencies = [
     "tornado>=6.3,<7",
 ]
 
+[project.entry-points."jupyter_client.kernel_provisioners"]
+executor-user-provisioner = "executor_resource_extension.provisioner:UserKernelProvisioner"
+
 [tool.setuptools.packages.find]
 where = ["src"]

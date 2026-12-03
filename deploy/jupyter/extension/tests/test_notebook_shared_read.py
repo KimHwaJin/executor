@@ -23,7 +23,7 @@ storage = RuntimeStorage(root)
 workspace = 'users/u/projects/p/sessions/s/executions/e'
 notebook_path = workspace + '/notebooks/execution.ipynb'
 if sys.argv[2] == 'prepare':
-    storage.prepare_workspace(workspace)
+    storage.prepare_workspace(workspace, 'users/u', 100001)
     storage.prepare_notebook(
         workspace_path=workspace, execution_id='e', runtime_profile='basic',
         cells=[{'sequence': 0, 'operation_id': 'o', 'step_id': 's',
