@@ -21,10 +21,12 @@ def _load_jupyter_server_extension(server_app: Any) -> None:
         ExecutionStreamHandler,
         FileContentHandler,
         FileMetadataHandler,
+        FileWriteHandler,
         KernelUsageHandler,
         ManifestReadHandler,
         NotebookPrepareHandler,
         NotebookProjectHandler,
+        NotebookReadHandler,
         ResourceStatusHandler,
         WorkspacePrepareHandler,
     )
@@ -108,6 +110,12 @@ def _load_jupyter_server_extension(server_app: Any) -> None:
             ),
             (
                 url_path_join(
+                    base_url, "executor", "storage", "files", "write"
+                ),
+                FileWriteHandler,
+            ),
+            (
+                url_path_join(
                     base_url, "executor", "storage", "manifests", "read"
                 ),
                 ManifestReadHandler,
@@ -123,6 +131,12 @@ def _load_jupyter_server_extension(server_app: Any) -> None:
                     base_url, "executor", "storage", "notebooks", "project"
                 ),
                 NotebookProjectHandler,
+            ),
+            (
+                url_path_join(
+                    base_url, "executor", "storage", "notebooks", "read"
+                ),
+                NotebookReadHandler,
             ),
         ],
     )

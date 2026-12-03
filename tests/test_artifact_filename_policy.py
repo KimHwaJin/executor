@@ -30,20 +30,43 @@ NAMES = [
 ]
 
 
+OWNER = "tenants/acme/users/u"
+WORKSPACE = ExecutionWorkspace(
+    f"{OWNER}/e",
+    OWNER,
+    f"{OWNER}/e/n",
+    f"{OWNER}/e/r",
+    f"{OWNER}/e/a",
+    f"{OWNER}/e/m",
+)
+
+
 @pytest.mark.parametrize("prefix", ["", "users/u/", "/root/"])
 @pytest.mark.parametrize("suffix", ["a/../b", "a\\b", "a\nb"])
 def test_manifest_rejects_unsafe_paths_in_all_forms(
     prefix: str, suffix: str
 ) -> None:
-    workspace = ExecutionWorkspace("e", "e/n", "e/r", "e/a", "e/m")
     with pytest.raises(ArtifactRegistrationError):
-        manifest_runtime_path(prefix + suffix, workspace)
+        manifest_runtime_path(prefix + suffix, WORKSPACE)
 
 
 def test_manifest_keeps_original_name() -> None:
-    workspace = ExecutionWorkspace("e", "e/n", "e/r", "e/a", "e/m")
     path = "artifacts/plots/한글 (EDA)/M2 MASK.png"
-    assert manifest_runtime_path(path, workspace) == f"e/{path}"
+    assert manifest_runtime_path(path, WORKSPACE) == f"{OWNER}/e/{path}"
+
+
+def test_manifest_names_only_its_own_users_storage() -> None:
+    own = f"{OWNER}/projects/p/sessions/s/executions/other/data.parquet"
+    assert manifest_runtime_path(own, WORKSPACE) == own
+    for path in (
+        "tenants/acme/users/other/data.parquet",
+        "tenants/acme/users/u2/data.parquet",
+        "tenants/rival/users/u/data.parquet",
+        "tenants",
+        f"/workspace/pv/{own}",
+    ):
+        with pytest.raises(ArtifactRegistrationError):
+            manifest_runtime_path(path, WORKSPACE)
 
 
 @pytest.mark.parametrize("name", NAMES)
@@ -57,7 +80,8 @@ def test_snapshot_metadata_download_agree(tmp_path: Path, name: str) -> None:
     snapshot = storage.snapshot("execution")
     assert [item["path"] for item in snapshot["files"]] == [relative]
     assert storage.file_metadata(relative)["size_bytes"] == 16
-    assert storage.resolve_file(relative).read_bytes() == b"original content"
+    with storage.open_file(relative) as opened:
+        assert opened.read() == b"original content"
     assert file.name == name
 
 
@@ -69,7 +93,7 @@ def test_rejects_forbidden_paths_before_filesystem(
     tmp_path: Path, path: str
 ) -> None:
     storage = RuntimeStorage(tmp_path)
-    for method in (storage.file_metadata, storage.resolve_file):
+    for method in (storage.file_metadata, storage.open_file):
         with pytest.raises(StoragePathError):
             method(path)
         with pytest.raises(StoragePathError):
@@ -86,19 +110,16 @@ def test_snapshot_cannot_follow_external_artifact_link(tmp_path: Path) -> None:
     outside.write_bytes(b"private")
     relative = "execution/artifacts/plots/link.png"
     (root / relative).symlink_to(outside)
-    for method, argument in (
-        (storage.snapshot, "execution"),
-        (storage.file_metadata, relative),
-        (storage.resolve_file, relative),
-    ):
-        with pytest.raises(StoragePathError, match="escapes"):
-            method(argument)
+    assert storage.snapshot("execution")["files"] == []
+    for method in (storage.file_metadata, storage.open_file):
+        with pytest.raises(StoragePathError, match="symbolic link"):
+            method(relative)
 
 
 def test_directory_is_not_a_downloadable_file(tmp_path: Path) -> None:
     storage = RuntimeStorage(tmp_path)
     (tmp_path / "폴더").mkdir()
-    for method in (storage.file_metadata, storage.resolve_file):
+    for method in (storage.file_metadata, storage.open_file):
         with pytest.raises(StoragePathError, match="not a file"):
             method("폴더")
 
@@ -115,7 +136,7 @@ def test_snapshot_rejects_forbidden_existing_names(
     for method, argument in (
         (storage.snapshot, "execution"),
         (storage.file_metadata, relative),
-        (storage.resolve_file, relative),
+        (storage.open_file, relative),
     ):
         with pytest.raises(StoragePathError):
             method(argument)

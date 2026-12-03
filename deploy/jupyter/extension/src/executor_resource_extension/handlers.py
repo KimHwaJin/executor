@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any
 
 from jupyter_server.auth.decorator import (  # ty: ignore[unresolved-import]
@@ -253,10 +254,7 @@ class FileContentHandler(StorageHandler):
     async def get(self) -> None:
         download: OpenedFileDownload | None = None
         try:
-            path = await asyncio.to_thread(
-                self.storage.resolve_file,
-                self.get_query_argument("path"),
-            )
+            path = self.get_query_argument("path")
             # Retired query bounds must not silently become full downloads.
             if (
                 "start" in self.request.arguments
@@ -264,7 +262,8 @@ class FileContentHandler(StorageHandler):
             ):
                 raise web.HTTPError(400, reason="Use the Range header.")
             download = await open_download(
-                path, self.request.headers.get("Range")
+                partial(self.storage.open_file, path),
+                self.request.headers.get("Range"),
             )
             self.set_status(206 if download.partial else 200)
             self.set_header("Content-Type", "application/octet-stream")
@@ -339,6 +338,36 @@ class NotebookPrepareHandler(StorageHandler):
                 execution_id=str(payload["execution_id"]),
                 runtime_profile=str(payload["runtime_profile"]),
                 cells=payload["cells"],
+            )
+        except Exception as exc:
+            self.write_storage_error(exc)
+            return
+        self.finish(result)
+
+
+class NotebookReadHandler(StorageHandler):
+    @web.authenticated
+    async def post(self) -> None:
+        try:
+            result = await asyncio.to_thread(
+                self.storage.read_notebook,
+                str(self.payload()["notebook_path"]),
+            )
+        except Exception as exc:
+            self.write_storage_error(exc)
+            return
+        self.finish(result)
+
+
+class FileWriteHandler(StorageHandler):
+    @web.authenticated
+    async def post(self) -> None:
+        try:
+            payload = self.payload()
+            result = await asyncio.to_thread(
+                self.storage.write_text,
+                str(payload["path"]),
+                str(payload["content"]),
             )
         except Exception as exc:
             self.write_storage_error(exc)

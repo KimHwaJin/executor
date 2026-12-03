@@ -30,7 +30,6 @@ from executor_service.domain.runtime import (
 from executor_service.infrastructure.jupyter import (
     JupyterRuntimeDriver,
     _as_output_record,
-    _contents_path,
 )
 from executor_service.infrastructure.jupyter.transport import _tls_context
 
@@ -278,10 +277,8 @@ async def test_runtime_storage_contract_uses_jupyter_server_apis() -> None:
                     "checksum_sha256": "b" * 64,
                 },
             )
-        if request.method == "GET" and "/api/contents/" in request.url.path:
-            return httpx.Response(
-                200, json={"type": "notebook", "content": {"cells": []}}
-            )
+        if request.url.path.endswith("/storage/notebooks/read"):
+            return httpx.Response(200, json={"notebook": {"cells": []}})
         return httpx.Response(200, json={})
 
     driver = JupyterRuntimeDriver("http://jupyter.invalid", "secret")
@@ -319,13 +316,12 @@ async def test_runtime_storage_contract_uses_jupyter_server_apis() -> None:
     text_request = next(
         request
         for request in requests
-        if request.url.path.endswith("/reports/final-report.md")
+        if request.url.path == "/executor/storage/files/write"
     )
-    assert text_request.method == "PUT"
-    assert (
-        text_request.content
-        == b'{"type":"file","format":"text","content":"# Report"}'
-    )
+    assert json.loads(text_request.content) == {
+        "path": "users/u/executions/e/reports/final-report.md",
+        "content": "# Report",
+    }
     assert requests[0].url.path == "/executor/storage/workspaces/prepare"
     notebook_request = next(
         request
@@ -390,17 +386,6 @@ async def test_request_reports_safe_transport_failure_context() -> None:
     )
     assert "sensitive" not in message
     assert "secret" not in message
-
-
-def test_contents_path_rejects_absolute_and_parent_paths() -> None:
-    assert (
-        _contents_path("users/u/notebooks/a b.ipynb")
-        == "users/u/notebooks/a%20b.ipynb"
-    )
-    with pytest.raises(RuntimeDriverError):
-        _contents_path("../escape.ipynb")
-    with pytest.raises(RuntimeDriverError):
-        _contents_path("/absolute.ipynb")
 
 
 async def test_jupyter_prepares_notebook_source_cells_before_execution() -> (

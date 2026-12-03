@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import os
+from functools import partial
 from pathlib import Path
 from threading import Event
 
@@ -24,7 +25,7 @@ def read_all(download: OpenedFileDownload) -> bytes:
 )
 def test_full_file_and_checksum(path: Path, content: bytes) -> None:
     path.write_bytes(content)
-    download = OpenedFileDownload(path, None)
+    download = OpenedFileDownload(partial(path.open, "rb"), None)
     try:
         assert download.size == download.length == len(content)
         assert not download.partial
@@ -75,7 +76,7 @@ def test_ranges(header: str | None, expected: tuple[int, int, bool]) -> None:
 def test_invalid_range_closes_file(path: Path, header: str) -> None:
     path.write_bytes(b"0123456789")
     with pytest.raises(FileRangeError) as caught:
-        OpenedFileDownload(path, header)
+        OpenedFileDownload(partial(path.open, "rb"), header)
     assert caught.value.size == 10
 
 
@@ -87,7 +88,9 @@ def test_five_ranges_reassemble_exact_original(path: Path) -> None:
     for index in range(5):
         start = index * part_size
         end = (index + 1) * part_size - 1
-        opened = OpenedFileDownload(path, f"bytes={start}-{end}")
+        opened = OpenedFileDownload(
+            partial(path.open, "rb"), f"bytes={start}-{end}"
+        )
         try:
             part = read_all(opened)
             assert part == content[start : end + 1]
@@ -106,7 +109,7 @@ def test_five_ranges_reassemble_exact_original(path: Path) -> None:
 def test_atomic_replacement_keeps_original_open_file(path: Path) -> None:
     original = b"old" * CHUNK_SIZE
     path.write_bytes(original)
-    opened = OpenedFileDownload(path, None)
+    opened = OpenedFileDownload(partial(path.open, "rb"), None)
     replacement = path.with_suffix(".new")
     replacement.write_bytes(b"new notebook")
     try:
@@ -114,7 +117,7 @@ def test_atomic_replacement_keeps_original_open_file(path: Path) -> None:
         os.replace(replacement, path)
         assert first + read_all(opened) == original
         assert opened.checksum_sha256 == hashlib.sha256(original).hexdigest()
-        latest = OpenedFileDownload(path, None)
+        latest = OpenedFileDownload(partial(path.open, "rb"), None)
         try:
             assert read_all(latest) == b"new notebook"
         finally:
@@ -131,7 +134,7 @@ def test_in_place_edit_is_not_reported_as_success(
     path: Path, replacement: bytes
 ) -> None:
     path.write_bytes(b"orig" * CHUNK_SIZE)
-    opened = OpenedFileDownload(path, None)
+    opened = OpenedFileDownload(partial(path.open, "rb"), None)
     try:
         assert opened.read_chunk()
         path.write_bytes(replacement)
@@ -144,7 +147,7 @@ def test_in_place_edit_is_not_reported_as_success(
 def test_empty_file_range_fails_but_full_succeeds(path: Path) -> None:
     path.write_bytes(b"")
     with pytest.raises(FileRangeError) as caught:
-        OpenedFileDownload(path, "bytes=0-0")
+        OpenedFileDownload(partial(path.open, "rb"), "bytes=0-0")
     assert caught.value.size == 0
 
 
@@ -152,7 +155,7 @@ def test_same_size_edit_with_restored_mtime_fails_hash_check(
     path: Path,
 ) -> None:
     path.write_bytes(b"a" * CHUNK_SIZE * 3)
-    opened = OpenedFileDownload(path, None)
+    opened = OpenedFileDownload(partial(path.open, "rb"), None)
     try:
         assert opened.read_chunk()
         info = path.stat()
@@ -188,7 +191,7 @@ async def test_cancelled_setup_releases_descriptor_when_hash_thread_finishes(
 
     monkeypatch.setattr(OpenedFileDownload, "_hash_opened_file", slow_hash)
     monkeypatch.setattr(OpenedFileDownload, "close", close)
-    task = asyncio.create_task(open_download(path, None))
+    task = asyncio.create_task(open_download(partial(path.open, "rb"), None))
     try:
         assert await asyncio.to_thread(started.wait, 2)
         task.cancel()
@@ -219,9 +222,9 @@ async def test_setup_reopens_once_only_before_headers(
     monkeypatch.setattr(OpenedFileDownload, "_hash_opened_file", changing_hash)
     if keep_changing:
         with pytest.raises(FileChangedError):
-            await open_download(path, None)
+            await open_download(partial(path.open, "rb"), None)
     else:
-        opened = await open_download(path, None)
+        opened = await open_download(partial(path.open, "rb"), None)
         try:
             assert opened.size == 0
             assert opened.read_chunk() == b""

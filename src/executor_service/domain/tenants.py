@@ -1,4 +1,4 @@
-"""Tenant identifiers and the per-tenant Redis event Stream they select."""
+"""Tenant identifiers and what they select: an event Stream, a storage folder."""
 
 import re
 
@@ -18,3 +18,9 @@ def tenant_event_stream(event_stream: str, tenant_id: str) -> str:
     """The Redis Stream carrying one tenant's Execution events."""
 
     return f"{event_stream}.{tenant_id}"
+
+
+def user_storage_path(tenant_id: str, user_id: str) -> str:
+    """The Runtime storage folder that holds one user's files, and no other's."""
+
+    return f"tenants/{tenant_id}/users/{user_id}"
