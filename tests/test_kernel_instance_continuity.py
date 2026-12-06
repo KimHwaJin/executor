@@ -9,12 +9,14 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from executor_service.application.commands import (
+    CreateOperationCommand,
     StepSpec,
     SubmitExecutionCommand,
 )
 from executor_service.application.services import ExecutionService
 from executor_service.domain.enums import (
     ExecutionStatus,
+    FailureType,
     OperationMode,
     RuntimePool,
     RuntimeTargetStatus,
@@ -209,3 +211,34 @@ async def test_restarted_kernel_fails_the_step_without_running_it(
     assert steps[0] == StepStatus.SUCCEEDED
     assert steps[1] == StepStatus.FAILED
     assert row.status == ExecutionStatus.FAILED
+
+
+async def test_restart_while_multi_waits_stops_the_next_operation(
+    execution_service: ExecutionService,
+    engine: AsyncEngine,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    worker = _worker(engine, tmp_path, monkeypatch)
+    waiting, _steps = await _run(
+        execution_service, engine, worker, OperationMode.MULTI
+    )
+    assert waiting.status == ExecutionStatus.WAITING_FOR_OPERATION
+    # The kernel restarts while the Execution waits for its next Operation.
+    RestartingKernel.process = "p2"
+
+    await execution_service.create_operation(
+        CreateOperationCommand(
+            execution_id=waiting.id,
+            idempotency_key="after-restart",
+            expected_version=waiting.version,
+            steps=(StepSpec(sequence=3, code="d = c"),),
+        )
+    )
+    await worker._runner.run(waiting.id)
+
+    finished = await execution_service.get(waiting.id)
+    assert "d = c" not in RestartingKernel.ran
+    assert RestartingKernel.expected[-1] == "p1"
+    assert finished.status == ExecutionStatus.FAILED
+    assert finished.failure_type == FailureType.RUNTIME_SESSION_LOST

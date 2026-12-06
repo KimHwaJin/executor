@@ -87,28 +87,16 @@ class JupyterKernelExecutor:
                     json=payload,
                     allowed_statuses={200, 201, 404, 409},
                 )
-                break
+                return _started_instance(response)
+            except _DamagedStartResponse as exc:
+                # The code may have been sent. Asking again with the same
+                # request ID reads the process from the journal header.
+                disconnected_at = self._reconnect_allowed(disconnected_at, exc)
             except RuntimeDriverError as exc:
                 if not isinstance(exc.__cause__, httpx.RequestError):
                     raise
                 disconnected_at = self._reconnect_allowed(disconnected_at, exc)
             await asyncio.sleep(_RECONNECT_DELAY_SECONDS)
-        if response.status_code == 404:
-            raise RuntimeSessionLostError(
-                "Jupyter kernel was not found when submitting code."
-            )
-        body = _json_object(response)
-        if response.status_code == 409:
-            if body.get("code") == "kernel_instance_changed":
-                raise RuntimeSessionLostError(
-                    "Jupyter kernel restarted after the previous Step; the "
-                    "state it built is gone."
-                )
-            raise RuntimeDriverError(
-                "Jupyter rejected the execution request with a conflict."
-            )
-        instance_id = body.get("instance_id")
-        return instance_id if isinstance(instance_id, str) else None
 
     async def release(self, session_id: str, request_id: UUID) -> None:
         await self._transport.request(
@@ -281,12 +269,44 @@ def _non_negative(value: object) -> int | float | None:
     return value if value >= 0 else None
 
 
-def _json_object(response: httpx.Response) -> dict[str, Any]:
+class _DamagedStartResponse(Exception):
+    """A start answer that is neither an old nor a current extension's."""
+
+
+def _started_instance(response: httpx.Response) -> str | None:
+    if response.status_code == 404:
+        raise RuntimeSessionLostError(
+            "Jupyter kernel was not found when submitting code."
+        )
+    body = _json_object(response)
+    if response.status_code == 409:
+        if body is not None and body.get("code") == "kernel_instance_changed":
+            raise RuntimeSessionLostError(
+                "Jupyter kernel restarted after the previous Step; the "
+                "state it built is gone."
+            )
+        raise RuntimeDriverError(
+            "Jupyter rejected the execution request with a conflict."
+        )
+    # Every extension answers {"created": bool}; one that tracks kernel
+    # processes adds instance_id. Anything else is damaged, not an older
+    # extension, and must not silently drop the Step's process baseline.
+    if body is None or not isinstance(body.get("created"), bool):
+        raise _DamagedStartResponse("created is missing")
+    instance_id = body.get("instance_id")
+    if instance_id is not None and (
+        not isinstance(instance_id, str) or not instance_id
+    ):
+        raise _DamagedStartResponse("instance_id is invalid")
+    return instance_id
+
+
+def _json_object(response: httpx.Response) -> dict[str, Any] | None:
     try:
         body = response.json()
     except ValueError:
-        return {}
-    return body if isinstance(body, dict) else {}
+        return None
+    return body if isinstance(body, dict) else None
 
 
 async def _decode(raw: str | bytes) -> Any:
