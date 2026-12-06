@@ -657,6 +657,68 @@ async def test_materializes_final_report_below_runtime_reports_directory(
     assert storage.written_texts == [report]
 
 
+async def test_new_key_restores_a_report_a_purge_deleted(
+    rest_client: tuple[httpx.AsyncClient, ApplicationContainer],
+) -> None:
+    client, container = rest_client
+    submitted = await client.post(
+        "/api/v1/executions", json=_submit_payload(key="rest-restore-submit")
+    )
+    execution_id = UUID(submitted.json()["execution_id"])
+    workspace = f"tenants/test-tenant/users/rest-user/projects/rest-project/sessions/rest-session/executions/{execution_id}"
+    container.materialized_artifacts._runtime_storage = _NotebookStorage(
+        {"nbformat": 4, "nbformat_minor": 5, "metadata": {}, "cells": []}
+    )
+    async with container.session_factory() as session, session.begin():
+        await session.execute(
+            update(ExecutionORM)
+            .where(ExecutionORM.id == execution_id)
+            .values(
+                status=ExecutionStatus.SUCCEEDED,
+                workspace_path=workspace,
+                notebook_path=f"{workspace}/notebooks/execution.ipynb",
+            )
+        )
+
+    async def materialize(key: str, description: str) -> httpx.Response:
+        return await client.post(
+            f"/api/v1/executions/{execution_id}/artifacts",
+            json={
+                "idempotency_key": key,
+                "type": "REPORT",
+                "description": description,
+                "source": {"type": "INLINE", "content": "# Report"},
+            },
+        )
+
+    first = await materialize("restore-1", "first")
+    artifact_id = UUID(first.json()["artifact_id"])
+    async with container.session_factory() as session, session.begin():
+        await session.execute(
+            update(ExecutionArtifactORM)
+            .where(ExecutionArtifactORM.id == artifact_id)
+            .values(status=ArtifactStatus.DELETED)
+        )
+
+    # Resending the first command reports what it did, unchanged.
+    repeated = await materialize("restore-1", "first")
+    async with container.session_factory() as session:
+        still_deleted = await session.get(ExecutionArtifactORM, artifact_id)
+    assert repeated.json()["artifact_id"] == str(artifact_id)
+    assert still_deleted is not None
+    assert still_deleted.status == ArtifactStatus.DELETED
+
+    restored = await materialize("restore-2", "second")
+
+    assert restored.status_code == 201
+    assert restored.json()["artifact_id"] == str(artifact_id)
+    async with container.session_factory() as session:
+        row = await session.get(ExecutionArtifactORM, artifact_id)
+    assert row is not None
+    assert row.status == ArtifactStatus.AVAILABLE
+    assert row.description == "second"
+
+
 async def test_rejects_dataset_and_model_text_materialization(
     rest_client: tuple[httpx.AsyncClient, ApplicationContainer],
 ) -> None:
