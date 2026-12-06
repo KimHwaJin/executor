@@ -55,6 +55,13 @@ from executor_service.infrastructure.runtime_target_selector import (
 )
 from executor_service.settings import Settings
 
+# Tries on other Targets before a start failure is taken as the Execution's own.
+MAX_START_REQUEUES = 2
+START_REQUEUE_MESSAGE = (
+    "The Runtime Target was unreachable before the Execution started; "
+    "waiting for another Target."
+)
+
 
 class ExecutionClaimer:
     """Acquires fenced execution/cancellation ownership transactionally."""
@@ -544,6 +551,86 @@ class ExecutionClaimer:
                 target.last_health_check_at = now
                 target.last_health_error = diagnostic[:500]
                 target.updated_at = now
+
+    async def requeue_unstarted(
+        self,
+        lease: ExecutionLease,
+        target_id: UUID,
+        diagnostic: str,
+    ) -> bool:
+        """Queue again an Execution whose Target was unreachable at start.
+
+        No code ran and no session exists, so another Target can take it.
+        The Target goes OFFLINE now instead of at the next health probe,
+        which also brings it back. False once the Execution was requeued
+        ``MAX_START_REQUEUES`` times: the caller then fails it.
+        """
+        now = utc_now()
+        async with self._session_factory() as session, session.begin():
+            execution, attempt = await require_active_lease(session, lease)
+            target = await session.scalar(
+                select(RuntimeTargetORM)
+                .where(RuntimeTargetORM.id == target_id)
+                .with_for_update()
+            )
+            # DRAINING is operator intent; the probe never undoes it either.
+            if (
+                target is not None
+                and target.status == RuntimeTargetStatus.ACTIVE
+            ):
+                target.status = RuntimeTargetStatus.OFFLINE
+                target.last_health_check_at = now
+                target.last_health_error = diagnostic[:500]
+                target.updated_at = now
+            requeued = await session.scalar(
+                select(func.count(ExecutionAttemptORM.id)).where(
+                    ExecutionAttemptORM.execution_id == execution.id,
+                    ExecutionAttemptORM.error_message == START_REQUEUE_MESSAGE,
+                )
+            )
+            if (requeued or 0) >= MAX_START_REQUEUES:
+                return False
+            require_execution_transition(
+                execution.status, ExecutionStatus.QUEUED
+            )
+            execution.status = ExecutionStatus.QUEUED
+            execution.error_message = START_REQUEUE_MESSAGE
+            execution.failure_type = FailureType.RUNTIME_UNAVAILABLE
+            execution.runtime_target_id = None
+            execution.lease_owner = None
+            execution.lease_expires_at = None
+            execution.heartbeat_at = None
+            execution.updated_at = now
+            execution.version += 1
+            attempt.status = AttemptStatus.FAILED
+            attempt.lease_owner = None
+            attempt.lease_expires_at = None
+            attempt.error_message = START_REQUEUE_MESSAGE
+            attempt.failure_type = FailureType.RUNTIME_UNAVAILABLE
+            attempt.retry_strategy = RetryStrategy.FROM_START
+            attempt.runtime_session_cleanup_status = (
+                RuntimeSessionCleanupStatus.NOT_REQUIRED
+            )
+            attempt.finished_at = now
+            if execution.active_operation_id is not None:
+                await session.execute(
+                    update(ExecutionOperationORM)
+                    .where(
+                        ExecutionOperationORM.id
+                        == execution.active_operation_id,
+                        ExecutionOperationORM.status
+                        == OperationStatus.RUNNING,
+                    )
+                    .values(
+                        status=OperationStatus.QUEUED,
+                        execution_attempt_id=None,
+                        error_message=None,
+                        started_at=None,
+                        finished_at=None,
+                        updated_at=now,
+                    )
+                )
+            return True
 
     async def _fail_unavailable_retained_retry(
         self,

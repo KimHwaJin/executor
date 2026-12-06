@@ -23,6 +23,9 @@ from executor_service.infrastructure.execution_worker.dispatcher import (
 from executor_service.infrastructure.execution_worker.runner import (
     ExecutionRunner,
 )
+from executor_service.infrastructure.runtime_target_selector import (
+    RuntimeTargetSelector,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +47,7 @@ class WorkAdmissionProcessor:
         runner: ExecutionRunner,
         cancellation: CancellationProcessor,
         *,
+        target_selector: RuntimeTargetSelector,
         worker_id: str,
         max_active_jobs: int,
     ) -> None:
@@ -51,6 +55,7 @@ class WorkAdmissionProcessor:
         self._dispatcher = dispatcher
         self._runner = runner
         self._cancellation = cancellation
+        self._target_selector = target_selector
         self._worker_id = worker_id
         self._max_active_jobs = max_active_jobs
         self._run_cursor: tuple[datetime, UUID] | None = None
@@ -146,7 +151,15 @@ class WorkAdmissionProcessor:
             return []
 
         query = (
-            select(ExecutionORM.created_at, ExecutionORM.id)
+            select(
+                ExecutionORM.created_at,
+                ExecutionORM.id,
+                ExecutionORM.status,
+                ExecutionORM.runtime_session_id,
+                ExecutionORM.runtime_pool,
+                ExecutionORM.runtime_type,
+                ExecutionORM.runtime_profile,
+            )
             .where(
                 ExecutionORM.status.in_(
                     [ExecutionStatus.QUEUED, ExecutionStatus.FINALIZING]
@@ -162,9 +175,35 @@ class WorkAdmissionProcessor:
             )
         rows = list(await session.execute(query))
         self._run_cursor = (
-            (rows[-1][0], rows[-1][1]) if len(rows) == limit else None
+            (rows[-1].created_at, rows[-1].id) if len(rows) == limit else None
         )
-        return [execution_id for _created_at, execution_id in rows]
+        # A run that needs a new kernel can only be claimed where a Target
+        # admits it. Asking once per kind of Target, without locks, spares
+        # every such run a claim transaction while the Targets are full.
+        admitted: dict[tuple[object, object, str], bool] = {}
+        runs: list[UUID] = []
+        for row in rows:
+            if (
+                row.status == ExecutionStatus.QUEUED
+                and row.runtime_session_id is None
+            ):
+                kind = (
+                    row.runtime_pool,
+                    row.runtime_type,
+                    row.runtime_profile,
+                )
+                if kind not in admitted:
+                    execution = await session.get(ExecutionORM, row.id)
+                    admitted[kind] = (
+                        execution is not None
+                        and await self._target_selector.admits(
+                            session, execution
+                        )
+                    )
+                if not admitted[kind]:
+                    continue
+            runs.append(row.id)
+        return runs
 
 
 def _free_or_mine(

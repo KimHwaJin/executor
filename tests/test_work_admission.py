@@ -84,6 +84,7 @@ async def test_reconcile_takes_only_free_slots_and_rotates(
         Mock(dispatch=dispatch, active_job_count=1),
         AsyncMock(),
         AsyncMock(),
+        target_selector=Mock(admits=AsyncMock(return_value=True)),
         worker_id="worker-a",
         max_active_jobs=3,
     )
@@ -120,6 +121,7 @@ async def test_full_worker_dispatches_only_cancellations(
         dispatcher,
         AsyncMock(),
         AsyncMock(),
+        target_selector=Mock(admits=AsyncMock(return_value=True)),
         worker_id="worker-a",
         max_active_jobs=3,
     )
@@ -173,6 +175,7 @@ async def test_cancellation_under_another_live_lease_is_left_to_its_owner(
         Mock(dispatch=dispatch, active_job_count=3),
         AsyncMock(),
         AsyncMock(),
+        target_selector=Mock(admits=AsyncMock(return_value=True)),
         worker_id="worker-a",
         max_active_jobs=3,
     )
@@ -217,6 +220,7 @@ async def test_released_steps_take_only_free_slots_oldest_first(
         Mock(dispatch=dispatch, active_job_count=1),
         AsyncMock(),
         AsyncMock(),
+        target_selector=Mock(admits=AsyncMock(return_value=True)),
         worker_id="worker-a",
         max_active_jobs=3,
     )
@@ -250,6 +254,7 @@ async def test_reconcile_dispatches_each_durable_work_state(
     cancelling = await execution_service.submit(_command("cancelling"))
     session_factory = create_session_factory(engine)
     async with session_factory() as session, session.begin():
+        session.add(_target(max_concurrent_executions=2))
         await session.execute(
             update(ExecutionORM)
             .where(ExecutionORM.id == finalizing.id)
@@ -372,3 +377,74 @@ def _worker(engine: AsyncEngine, tmp_path: Path) -> ExecutionWorker:
     worker._dispatcher.set_accepting(True)
     worker._stopped = False
     return worker
+
+
+def _target(*, max_concurrent_executions: int) -> RuntimeTargetORM:
+    return RuntimeTargetORM(
+        name=f"admission-target-{uuid4().hex}",
+        connection_config={"endpoint": "http://127.0.0.1:9"},
+        **runtime_credential_fields(),
+        pool=RuntimePool.INTERACTIVE,
+        status=RuntimeTargetStatus.ACTIVE,
+        max_concurrent_executions=max_concurrent_executions,
+        supported_profiles=["basic"],
+        enabled=True,
+    )
+
+
+async def test_full_targets_spare_new_runs_a_claim(
+    execution_service: ExecutionService,
+    engine: AsyncEngine,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session_factory = create_session_factory(engine)
+    async with session_factory() as session, session.begin():
+        session.add(_target(max_concurrent_executions=1))
+    running = await execution_service.submit(_command("running"))
+    waiting = await execution_service.submit(_command("waiting"))
+    retained = await execution_service.submit(_command("retained"))
+    worker = _worker(engine, tmp_path)
+    # The only slot is taken.
+    assert await worker._claimer.claim(running.id) is not None
+    dispatched: list[UUID] = []
+
+    def record_dispatch(
+        execution_id: UUID,
+        coroutine: Coroutine[Any, Any, None],
+        *,
+        replace: bool = False,
+    ) -> None:
+        coroutine.close()
+        dispatched.append(execution_id)
+
+    monkeypatch.setattr(worker._dispatcher, "dispatch", record_dispatch)
+
+    assert await worker._work_admission.reconcile() == 0
+    assert dispatched == []
+
+    # A run that already has a kernel goes to its own Target: not held back.
+    async with session_factory() as session, session.begin():
+        await session.execute(
+            update(ExecutionORM)
+            .where(ExecutionORM.id == retained.id)
+            .values(runtime_session_id="retained-kernel")
+        )
+    assert await worker._work_admission.reconcile() == 1
+    assert dispatched == [retained.id]
+
+    # The slot frees: the next pass offers the waiting run again.
+    dispatched.clear()
+    async with session_factory() as session, session.begin():
+        await session.execute(
+            update(ExecutionAttemptORM)
+            .where(ExecutionAttemptORM.execution_id == running.id)
+            .values(status=AttemptStatus.SUCCEEDED)
+        )
+        await session.execute(
+            update(ExecutionORM)
+            .where(ExecutionORM.id == running.id)
+            .values(status=ExecutionStatus.SUCCEEDED)
+        )
+    assert await worker._work_admission.reconcile() == 2
+    assert set(dispatched) == {waiting.id, retained.id}

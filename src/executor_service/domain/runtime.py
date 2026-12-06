@@ -45,6 +45,10 @@ class RuntimeDriverError(RuntimeError):
     """An execution runtime could not be reached or used."""
 
 
+class RuntimeUnreachableError(RuntimeDriverError):
+    """The runtime did not answer: no connection, or a gateway error."""
+
+
 class RuntimeSessionLostError(RuntimeDriverError):
     """The runtime process executing the request disappeared or restarted."""
 

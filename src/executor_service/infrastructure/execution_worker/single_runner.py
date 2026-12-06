@@ -14,6 +14,7 @@ from executor_service.domain.results import ExecutionResultStore
 from executor_service.domain.runtime import (
     RuntimeDriverError,
     RuntimeExecutionError,
+    RuntimeUnreachableError,
 )
 from executor_service.infrastructure.db.models import RuntimeTargetORM
 from executor_service.infrastructure.execution_leases import (
@@ -342,6 +343,20 @@ class SingleExecutionRunner:
         except ExecutionLeaseLostError:
             self._steps.log_lease_lost(lease)
         except Exception as exc:
+            if isinstance(exc, RuntimeUnreachableError) and (
+                runtime_session_id is None
+            ):
+                # Nothing ran yet: another Target can start the Execution.
+                try:
+                    if await self._claimer.requeue_unstarted(
+                        lease,
+                        target.id,
+                        f"{type(exc).__name__}: Runtime session start failed",
+                    ):
+                        return
+                except ExecutionLeaseLostError:
+                    self._steps.log_lease_lost(lease)
+                    return
             await self._finalizer.record_execution_failure(lease, exc)
             log_runtime_failure(
                 logger,

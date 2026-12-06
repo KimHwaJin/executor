@@ -59,6 +59,14 @@ class RuntimeTargetSelector:
             return None
         return (await self._best(session, execution, [target]))[0]
 
+    async def admits(
+        self, session: AsyncSession, execution: ExecutionORM
+    ) -> bool:
+        """Whether a claim could find a Target now; reads without locks."""
+        chosen, reason, detail = await self.verdict(session, execution)
+        self._report(execution, reason, detail)
+        return chosen is not None
+
     async def verdict(
         self, session: AsyncSession, execution: ExecutionORM
     ) -> tuple[

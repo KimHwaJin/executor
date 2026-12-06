@@ -12,6 +12,7 @@ import httpx
 from executor_service.domain.runtime import (
     RuntimeDriverError,
     RuntimeFileContent,
+    RuntimeUnreachableError,
 )
 from executor_service.infrastructure.jupyter.file_content import (
     open_file_response,
@@ -59,6 +60,10 @@ def _tls_context() -> ssl.SSLContext:
     return httpx.create_ssl_context()
 
 
+# A proxy in front of a stopped Jupyter answers with these.
+GATEWAY_ERROR_STATUSES = frozenset({502, 503, 504})
+
+
 class JupyterHttpTransport:
     def __init__(
         self,
@@ -97,14 +102,19 @@ class JupyterHttpTransport:
                 response.raise_for_status()
             return response
         except httpx.HTTPStatusError as exc:
-            raise RuntimeDriverError(
+            error_type = (
+                RuntimeUnreachableError
+                if exc.response.status_code in GATEWAY_ERROR_STATUSES
+                else RuntimeDriverError
+            )
+            raise error_type(
                 "Jupyter REST request failed: "
                 f"method={method.upper()} path={path} "
                 f"status={exc.response.status_code}."
                 f"{_storage_error_reason(exc.response)}"
             ) from exc
         except httpx.RequestError as exc:
-            raise RuntimeDriverError(
+            raise RuntimeUnreachableError(
                 "Jupyter REST request failed: "
                 f"method={method.upper()} path={path} "
                 f"transport={type(exc).__name__}."
