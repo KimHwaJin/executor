@@ -19,7 +19,7 @@ import tempfile
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 from uuid import UUID, uuid4
 
 from executor_resource_extension.kernel_state import (
@@ -416,10 +416,13 @@ class ExecutionJournals:
             disk refused is never shown, here or after a restart.
             """
 
-            nonlocal ended
+            nonlocal ended, journal
+            if journal is None:
+                raise RuntimeError("The journal is not open.")
+            body, journal = journal, None
             terminal = {"seq": seq + 1, **entry}
             job = asyncio.ensure_future(
-                asyncio.to_thread(_write_end, path, terminal, durable=True)
+                asyncio.to_thread(_finish_journal, body, path, terminal)
             )
             try:
                 await asyncio.shield(job)
@@ -568,6 +571,18 @@ def _end_path(path: Path) -> Path:
     return path.with_suffix(".end")
 
 
+def _finish_journal(
+    body: TextIO, path: Path, terminal: dict[str, Any]
+) -> None:
+    # A delayed write error can surface at fsync or close.
+    try:
+        body.flush()
+        os.fsync(body.fileno())
+    finally:
+        body.close()
+    _write_end(path, terminal, durable=True)
+
+
 def _write_end(path: Path, terminal: dict[str, Any], *, durable: bool) -> None:
     """Write the end beside the journal; it appears whole or not at all."""
 
@@ -584,7 +599,7 @@ def _write_end(path: Path, terminal: dict[str, Any], *, durable: bool) -> None:
 def _read_end(path: Path) -> dict[str, Any] | None:
     try:
         terminal = json.loads(_end_path(path).read_bytes())
-    except (OSError, ValueError):
+    except (FileNotFoundError, ValueError):
         return None
     return terminal if isinstance(terminal, dict) else None
 

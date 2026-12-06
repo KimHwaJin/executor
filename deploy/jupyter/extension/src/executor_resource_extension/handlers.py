@@ -226,6 +226,10 @@ class ExecutionStreamHandler(WebSocketMixin, WebSocketHandler, JupyterHandler):
             after = int(self.get_argument("after", "0"))
             self._entries = journals.follow(kernel_id, request_id, after)
             first = await anext(self._entries)
+        except OSError as exc:
+            raise web.HTTPError(
+                503, reason="Journal storage is unavailable."
+            ) from exc
         except ValueError as exc:
             raise web.HTTPError(422, reason="Invalid stream request.") from exc
         except JournalNotFoundError as exc:
@@ -243,6 +247,10 @@ class ExecutionStreamHandler(WebSocketMixin, WebSocketHandler, JupyterHandler):
             async for entry in self._entries:
                 await self.write_message(json.dumps(entry))
         except WebSocketClosedError:
+            return
+        except OSError:
+            # Reconnect at the last delivered sequence when storage recovers.
+            self.close(code=1011, reason="Journal storage is unavailable.")
             return
         finally:
             await self._entries.aclose()

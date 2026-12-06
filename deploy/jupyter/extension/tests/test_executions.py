@@ -1,4 +1,5 @@
 import asyncio
+import errno
 import json
 import os
 import threading
@@ -623,10 +624,12 @@ class _CloseFails:
         raise OSError("close failed")
 
 
+@pytest.mark.parametrize("suffix", [".jsonl", ".end-partial"])
 @pytest.mark.parametrize("failing", ["fsync", "close"])
 async def test_completion_the_disk_refuses_stays_lost_after_restart(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    suffix: str,
     failing: str,
 ) -> None:
     """Both the end and its LOST replacement fail to reach the disk."""
@@ -636,19 +639,23 @@ async def test_completion_the_disk_refuses_stays_lost_after_restart(
     request_id = str(uuid4())
     real_open = Path.open
     real_replace = os.replace
+    real_fsync = os.fsync
+    target = tmp_path / f"{request_id}{suffix}"
 
     def journal_open(self: Path, mode: str = "r", *args: Any, **kw: Any):
         handle = real_open(self, mode, *args, **kw)
-        if self.suffix == ".end-partial" and failing == "close":
+        if self == target and mode in {"a", "w"} and failing == "close":
             return _CloseFails(handle)
         return handle
 
-    def fsync(_fd: int) -> None:
-        raise OSError("fsync failed")
+    def fsync(fd: int) -> None:
+        if target.exists() and os.path.samestat(target.stat(), os.fstat(fd)):
+            raise OSError("fsync failed")
+        real_fsync(fd)
 
     def replace(source: Any, target: Any) -> None:
         # The LOST written after the failure does not land either.
-        if Path(target).suffix == ".end":
+        if json.loads(Path(source).read_bytes())["state"] == "LOST":
             raise OSError("disk full")
         real_replace(source, target)
 
@@ -675,6 +682,38 @@ async def test_completion_the_disk_refuses_stays_lost_after_restart(
         assert terminal["state"] == "LOST"
         assert terminal["seq"] == 3
     assert client.stopped
+
+
+async def test_temporary_end_read_error_preserves_completed_journal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = Client()
+    journals = _journals(tmp_path)
+    request_id = str(uuid4())
+    await journals.start(Manager(client), "kernel", request_id, "work()")
+    client.finish()
+    entries = await _collect(journals, request_id)
+    [terminal] = [e for e in entries if e["type"] == "terminal"]
+    assert terminal["state"] == "COMPLETED"
+    end = tmp_path / f"{request_id}.end"
+    saved = end.read_bytes()
+    restarted = _journals(tmp_path)
+    real_read = Path.read_bytes
+
+    def unavailable(path: Path) -> bytes:
+        if path == end:
+            raise OSError(errno.EIO, "temporary read failure")
+        return real_read(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_bytes", unavailable)
+        with pytest.raises(OSError, match="temporary read failure"):
+            await _collect(restarted, request_id)
+
+    assert end.read_bytes() == saved
+    for reader in (restarted, _journals(tmp_path)):
+        replay = await _collect(reader, request_id, after=terminal["seq"] - 1)
+        assert replay[0] == terminal
 
 
 async def test_end_is_written_off_the_event_loop(
