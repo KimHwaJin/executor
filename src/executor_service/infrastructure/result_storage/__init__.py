@@ -155,6 +155,16 @@ class FilesystemExecutionResultStore:
         except FileNotFoundError:
             pass
 
+    async def discard_execution_sources(self, execution_id: UUID) -> None:
+        """Remove everything stored for an Execution that was never saved."""
+        directory = self._paths.resolve_relative(
+            self._paths.execution_relative(execution_id)
+        )
+        try:
+            await asyncio.to_thread(shutil.rmtree, directory)
+        except FileNotFoundError:
+            pass
+
     async def read_source(
         self, reference: ExecutionSourceReference, *, cached: bool = False
     ) -> str:

@@ -136,6 +136,9 @@ class ExecutionCommandSupport:
             execution_id, operation_id
         )
 
+    async def discard_execution_sources(self, execution_id: UUID) -> None:
+        await self._result_store.discard_execution_sources(execution_id)
+
     async def snapshot_sources(
         self,
         steps: list[ExecutionStep],

@@ -17,6 +17,12 @@ from executor_service.application.commands import (
     SubmitExecutionCommand,
 )
 from executor_service.application.services import ExecutionService
+from executor_service.application.services.submission import (
+    ExecutionSubmissionCommands,
+)
+from executor_service.application.services.types import (
+    ExecutionCommandResult,
+)
 from executor_service.domain.enums import (
     ExecutionStatus,
     FailureType,
@@ -37,6 +43,7 @@ from executor_service.domain.errors import (
     UnsupportedRuntimeProfileError,
 )
 from executor_service.domain.models import Execution, utc_now
+from executor_service.domain.ports import UnitOfWork
 from executor_service.domain.runtime import RuntimeOffering
 from executor_service.infrastructure.db.models import (
     ExecutionOperationORM,
@@ -414,6 +421,51 @@ async def test_operation_checks_the_state_again_after_its_sources_are_written(
     assert stored.status == ExecutionStatus.CANCEL_REQUESTED
     assert len(stored.steps) == 1
     assert len(_source_files(tmp_path)) == 1
+
+
+@pytest.mark.parametrize("same_request", [True, False])
+async def test_submit_losing_a_key_race_removes_its_snapshots(
+    execution_service: ExecutionService,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    same_request: bool,
+) -> None:
+    winner = await execution_service.submit(submit_command())
+    executions = tmp_path / "executor" / "executions"
+    assert [path.name for path in executions.iterdir()] == [str(winner.id)]
+    lookup = ExecutionSubmissionCommands._existing
+    lookups = 0
+
+    async def racing_lookup(
+        uow: UnitOfWork,
+        command: SubmitExecutionCommand,
+        request_fingerprint: str,
+    ) -> ExecutionCommandResult | None:
+        # The first lookup runs before the winner commits.
+        nonlocal lookups
+        lookups += 1
+        if lookups == 1:
+            return None
+        return await lookup(uow, command, request_fingerprint)
+
+    monkeypatch.setattr(
+        ExecutionSubmissionCommands, "_existing", staticmethod(racing_lookup)
+    )
+    command = submit_command()
+    if not same_request:
+        command = replace(
+            command,
+            steps=(replace(command.steps[0], code="print('other')"),),
+        )
+
+    if same_request:
+        loser = await execution_service.submit(command)
+        assert loser.id == winner.id
+    else:
+        with pytest.raises(IdempotencyConflictError):
+            await execution_service.submit(command)
+
+    assert [path.name for path in executions.iterdir()] == [str(winner.id)]
 
 
 async def test_submit_get_cancel_and_idempotency(
