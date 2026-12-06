@@ -23,6 +23,14 @@ renew leases while a Jupyter cell is running, and reconcile expired leases.
 | `EXECUTION_TIMEOUT` | The Execution ran past `EXECUTION_MAX_RUNTIME_SECONDS`; `finalized_by` is `MAX_RUNTIME` | `NOT_RETRYABLE` |
 | `QUEUE_TIMEOUT` | No worker claimed the Execution within `EXECUTION_QUEUE_TIMEOUT_SECONDS` | `NOT_RETRYABLE` |
 
+A Target that is unreachable before any code runs (connection failure or a
+`502`/`503`/`504` from a proxy while preparing the workspace or starting the
+kernel) does not fail the Execution. The Worker returns it to `QUEUED`, marks
+the Target `OFFLINE` at once, and another Target starts it; the health probe
+brings the Target back. After two such returns the next one fails the
+Execution with `RUNTIME_UNAVAILABLE`. A retained-session retry stays pinned to
+its Target and is not moved.
+
 A successful or cancelled Execution has no `failure_type` and uses `NOT_RETRYABLE`.
 `retry_strategy` is the single source of truth for whether and how an Execution can be retried.
 Explicit retry is currently restricted to `SINGLE`. MULTI Tool failures return to

@@ -102,6 +102,7 @@ class ExecutionRunner:
             driver_provider,
             steps,
             user_ids,
+            claimer,
         )
 
     async def run(self, execution_id: UUID) -> None:

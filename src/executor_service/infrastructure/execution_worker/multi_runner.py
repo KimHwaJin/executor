@@ -12,10 +12,14 @@ from executor_service.domain.enums import (
 )
 from executor_service.domain.models import Execution
 from executor_service.domain.results import ExecutionResultStore
+from executor_service.domain.runtime import RuntimeUnreachableError
 from executor_service.infrastructure.db.models import RuntimeTargetORM
 from executor_service.infrastructure.execution_leases import (
     ExecutionLease,
     ExecutionLeaseLostError,
+)
+from executor_service.infrastructure.execution_worker.claiming import (
+    ExecutionClaimer,
 )
 from executor_service.infrastructure.execution_worker.failure_policy import (
     failure_policy,
@@ -77,6 +81,7 @@ class MultiExecutionRunner:
         driver_provider: RuntimeDriverProvider,
         steps: StepFlow,
         user_ids: RuntimeUserIds,
+        claimer: ExecutionClaimer,
     ) -> None:
         self._result_store = result_store
         self._workspace = workspace
@@ -88,6 +93,7 @@ class MultiExecutionRunner:
         self._driver_provider = driver_provider
         self._steps = steps
         self._user_ids = user_ids
+        self._claimer = claimer
 
     async def run(
         self,
@@ -338,6 +344,22 @@ class MultiExecutionRunner:
         except ExecutionLeaseLostError:
             self._steps.log_lease_lost(lease)
         except Exception as exc:
+            if (
+                isinstance(exc, RuntimeUnreachableError)
+                and runtime_session_id is None
+                and not execution.finalization_requested
+            ):
+                # Nothing ran yet: another Target can start the Execution.
+                try:
+                    if await self._claimer.requeue_unstarted(
+                        lease,
+                        target.id,
+                        f"{type(exc).__name__}: Runtime session start failed",
+                    ):
+                        return
+                except ExecutionLeaseLostError:
+                    self._steps.log_lease_lost(lease)
+                    return
             await self._finalizer.record_execution_failure(lease, exc)
             log_runtime_failure(
                 logger,
