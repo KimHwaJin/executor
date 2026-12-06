@@ -13,7 +13,7 @@ Executor는 Python 코드를 Jupyter 커널에서 **비동기로** 실행하는 
 
 ## 1. 반드시 지킬 규칙
 
-1. 모든 호출에 `X-Api-Key` 헤더를 넣는다. 쓰기(POST)에는 `X-User-Id`도 넣는다. 받은 key에 기본 tenant가 없으면(`pr-batch` 등) 모든 호출에 `X-Tenant-Id`도 넣는다.
+1. 모든 호출에 `X-Api-Key` 헤더를 넣는다. 쓰기(POST)에는 `X-User-Id`도 넣는다. 받은 key에 기본 tenant가 없으면(`batch` 등) 모든 호출에 `X-Tenant-Id`도 넣는다.
 2. 바디에 문서에 없는 필드를 넣지 않는다. 모르는 필드는 `422`로 거부된다. 특히 `tenant_id`, `user_id`, `actor`, `context`를 바디에 넣지 않는다(헤더로 보낸다).
 3. 모든 POST 명령에 `idempotency_key`를 넣는다. **같은 작업을 재시도할 때는 같은 키**, 새 작업에는 새 키를 쓴다(예: `f"{task_id}:submit"`). 같은 키로 다른 바디를 보내면 `409 IDEMPOTENCY_CONFLICT`.
 4. `202`는 "접수"다. 실행 완료로 취급하지 않는다.

@@ -12,7 +12,7 @@ and an `execution_id` immediately. The caller then **polls the status or consume
 
 ## 1. Rules you must follow
 
-1. Send `X-Api-Key` on every call. Send `X-User-Id` on every write (POST). If your key has no default tenant (for example `pr-batch`), send `X-Tenant-Id` on every call too.
+1. Send `X-Api-Key` on every call. Send `X-User-Id` on every write (POST). If your key has no default tenant (for example `batch`), send `X-Tenant-Id` on every call too.
 2. Never send fields that are not documented. Unknown fields are rejected with `422`. In particular, never put `tenant_id`, `user_id`, `actor` or `context` in a body (they go in headers).
 3. Every POST command carries an `idempotency_key`. **Reuse the same key when retrying the same action**, use a new key for a new action (for example `f"{task_id}:submit"`). The same key with a different body returns `409 IDEMPOTENCY_CONFLICT`.
 4. `202` means "accepted". Never treat it as "finished".

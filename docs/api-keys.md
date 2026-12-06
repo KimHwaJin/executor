@@ -7,11 +7,11 @@ key is any random string the operator generates; there is no issuing API.
 
 | Caller | Used for | Key is held by |
 |---|---|---|
-| `pr-agentic-service` | Execution API, any tenant through `X-Tenant-Id` | `pr-agentic-service` `EXECUTOR_API_KEY` |
-| `pr-batch` | Execution API, tenant sent per request | `pr-batch` `EXECUTOR_API_KEY` |
-| `ops` (admin) | `/workerz`, `/runtime-targets*`, `/runtime-pools`, `/maintenance*` | `pr-agentic-service` `EXECUTOR_ADMIN_API_KEY` |
+| `gaia-api-service` | Execution API, any tenant through `X-Tenant-Id` | `gaia-api-service` `EXECUTOR_API_KEY` |
+| `batch` | Execution API, tenant sent per request | `batch` `EXECUTOR_API_KEY` |
+| `ops` (admin) | `/workerz`, `/runtime-targets*`, `/runtime-pools`, `/maintenance*` | `gaia-api-service` `EXECUTOR_ADMIN_API_KEY` |
 
-`pr-agentic-service` holds two keys on purpose. It sends `ops` only on the runtime and maintenance
+`gaia-api-service` holds two keys on purpose. It sends `ops` only on the runtime and maintenance
 APIs, after its own admin check, so a mistake on its general path still gets `403` from Executor.
 
 ## Generate keys

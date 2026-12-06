@@ -5,7 +5,7 @@ import re
 from starlette.datastructures import Headers
 from starlette.types import Scope
 
-# Same rule as pr-agentic-service; anything else is dropped so a caller
+# Same rule as gaia-api-service; anything else is dropped so a caller
 # cannot forge log content.
 REQUEST_ID = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 

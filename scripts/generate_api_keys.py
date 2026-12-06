@@ -8,9 +8,9 @@ import secrets
 
 # Caller name in AUTH_CLIENTS -> (key prefix label, setting that holds the key).
 CALLERS = {
-    "pr-agentic-service": ("agent", "pr-agentic-service EXECUTOR_API_KEY"),
-    "pr-batch": ("batch", "pr-batch EXECUTOR_API_KEY"),
-    "ops": ("ops", "pr-agentic-service EXECUTOR_ADMIN_API_KEY"),
+    "gaia-api-service": ("agent", "gaia-api-service EXECUTOR_API_KEY"),
+    "batch": ("batch", "batch EXECUTOR_API_KEY"),
+    "ops": ("ops", "gaia-api-service EXECUTOR_ADMIN_API_KEY"),
 }
 
 

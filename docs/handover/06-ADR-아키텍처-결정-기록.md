@@ -331,7 +331,7 @@
 <a id="adr-018"></a>
 ## ADR-018. 오류 응답은 한 형식, 호출자는 `code`로만 분기한다
 
-- 상태: 채택 (2026-11-01, pr-agentic-service·pr-batch와 합의)
+- 상태: 채택 (2026-11-01, gaia-api-service·batch와 합의)
 
 **결정.** 모든 오류는 `{"error": {"code", "message", "details"}}`. `code`는 대문자 snake_case, `details`는 항상 있고 요청 값 문제면 값마다 `location`, `message`, `type`(필요 시 `context`). 없는 경로·메서드도 같은 형식(`NOT_FOUND`, `METHOD_NOT_ALLOWED`). DB 연결 문제는 재시도 가능한 `503 DATABASE_UNAVAILABLE`. MCP 도구 오류도 같은 코드를 쓴다.
 

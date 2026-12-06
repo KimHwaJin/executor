@@ -479,15 +479,15 @@ async def test_submit_records_the_calling_user_and_client(
 ) -> None:
     command = replace(
         submit_command("audit-from-caller"),
-        actor_client="pr-batch",
+        actor_client="batch",
         actor_id="user-1",
     )
 
     submitted = await execution_service.submit(command)
 
-    assert submitted.created_by_client == "pr-batch"
+    assert submitted.created_by_client == "batch"
     assert submitted.created_by == "user-1"
-    assert submitted.updated_by_client == "pr-batch"
+    assert submitted.updated_by_client == "batch"
     assert submitted.updated_by == "user-1"
 
 

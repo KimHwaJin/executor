@@ -36,8 +36,8 @@ ClusterIP Service `executor`(포트 `8000`)로 떠 있다. 하나의 이미지�
 
 | client | 쓰는 곳 | tenant | 권한 |
 | --- | --- | --- | --- |
-| `pr-agentic-service` | Agent 서비스 | 기본 `dtest-agent-service`. relay key라 `X-Tenant-Id`로 다른 tenant를 대신할 수 있다 | 실행 API |
-| `pr-batch` | 배치 | 기본 tenant가 없다. **`X-Tenant-Id` 필수**(없으면 `400 INVALID_IDENTITY`) | 실행 API |
+| `gaia-api-service` | Agent 서비스 | 기본 `dtest-agent-service`. relay key라 `X-Tenant-Id`로 다른 tenant를 대신할 수 있다 | 실행 API |
+| `batch` | 배치 | 기본 tenant가 없다. **`X-Tenant-Id` 필수**(없으면 `400 INVALID_IDENTITY`) | 실행 API |
 | `ops` | 운영자 | - | 관리자 API(Runtime Target·Pool·유지보수, `/workerz`) |
 
 **공유 스토리지.** Executor와 호출 서비스는 같은 RWX PVC를 `/mnt/data`에 마운트하고, 프로젝트 루트는

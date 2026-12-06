@@ -106,14 +106,14 @@ executor_max_connections = executor_pod_count * (DATABASE_POOL_SIZE + DATABASE_M
 ```
 
 With the defaults, one Pod can open at most 15 pool connections plus one readiness connection.
-Executor shares one PostgreSQL server (`max_connections` 100) with pr-agentic-service and
-pr-batch, so keep the sum of all services, migration jobs, and operator connections below that
+Executor shares one PostgreSQL server (`max_connections` 100) with gaia-api-service and
+batch, so keep the sum of all services, migration jobs, and operator connections below that
 limit with about 20 connections spare:
 
 | Service | Per Pod | Pods (min) | Total |
 | --- | ---: | ---: | ---: |
-| pr-agentic-service (`DB_POOL_SIZE` 5 + overflow 5, checkpoint pool 16) | 26 | 2 | 52 |
-| pr-batch (`DB_POOL_SIZE` 5 + overflow 5) | 10 | 1 | 10 |
+| gaia-api-service (`DB_POOL_SIZE` 5 + overflow 5, checkpoint pool 16) | 26 | 2 | 52 |
+| batch (`DB_POOL_SIZE` 5 + overflow 5) | 10 | 1 | 10 |
 | Executor (5 + 10 + readiness 1) | 16 | 1 | 16 |
 | **Sum** | | | **78** |
 

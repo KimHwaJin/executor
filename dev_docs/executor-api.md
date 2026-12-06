@@ -26,7 +26,7 @@ Agent, BFF, 배치 서비스가 Executor를 호출할 때 읽는 단일 문서�
 - 바디에 `actor`, `context`, `tenant_id`, `user_id`를 넣지 않는다. 모든 요청 모델이
   모르는 필드를 거부하므로 넣으면 `422 REQUEST_VALIDATION_ERROR`다.
 - "누가 했나"는 헤더에서 정해진다. `X-User-Id`가 `created_by`/`updated_by`로,
-  API key의 client 이름(`AUTH_CLIENTS[].name`, 예: `pr-agentic-service`, `pr-batch`)이
+  API key의 client 이름(`AUTH_CLIENTS[].name`, 예: `gaia-api-service`, `batch`)이
   `created_by_client`/`updated_by_client`로 기록된다.
 - `X-Project-Id`/`X-Session-Id`는 **새 Execution이 속할 곳**이다. 제출 때만 저장되고,
   다른 API에서는 형식만 검사하고 쓰지 않는다. 기존 Execution은 저장된 값을 계속 쓴다.
@@ -259,7 +259,7 @@ workspace 경로의 그 자리에 예약값 `unscoped`가 쓰인다.
 
 ```http
 POST /api/v1/executions
-X-Api-Key: <pr-batch key>
+X-Api-Key: <batch key>
 X-Tenant-Id: dtest-agent-service
 X-User-Id: user-100
 ```
@@ -303,9 +303,9 @@ checksum 계산: `hashlib.sha256(Path(root, path).read_bytes()).hexdigest()`. �
   "operation": {"operation_id": "5d1e…", "steps": [{"sequence": 0, "step_id": "a8f2…"}]},
   "state": {"status": "QUEUED", "version": 0},
   "created_by": "user-100",
-  "created_by_client": "pr-agentic-service",
+  "created_by_client": "gaia-api-service",
   "updated_by": "user-100",
-  "updated_by_client": "pr-agentic-service",
+  "updated_by_client": "gaia-api-service",
   "created_at": "2026-11-03T05:00:00Z",
   "updated_at": "2026-11-03T05:00:00Z"
 }

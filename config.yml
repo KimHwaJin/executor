@@ -15,7 +15,7 @@ HTTP_GRACEFUL_SHUTDOWN_SECONDS: 20
 # Swagger /docs, /redoc and /openapi. On for local runs and dev;
 # internal-network rules keep them off in stg and prd.
 DOCS_ENABLED: true
-# Shared PostgreSQL (max_connections 100) with pr-agentic-service and pr-batch.
+# Shared PostgreSQL (max_connections 100) with gaia-api-service and batch.
 # Executor gets 16 per Pod: 5 kept open + 10 burst + 1 readiness probe.
 # Jupyter work holds no connection, so 5 idle connections are enough.
 DATABASE_POOL_SIZE: 5

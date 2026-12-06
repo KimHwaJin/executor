@@ -36,8 +36,8 @@ Executor는 호출자(Agent, Batch)가 보낸 Python 코드 묶음을 Jupyter �
 
 ```mermaid
 flowchart LR
-  A[pr-agentic-service] -- REST / MCP --> E
-  B[pr-batch] -- REST --> E
+  A[gaia-api-service] -- REST / MCP --> E
+  B[batch] -- REST --> E
   subgraph E[Executor Pod: API + Worker 한 프로세스]
     API[HTTP API] --> DB[(PostgreSQL)]
     W[Worker] --> DB
@@ -92,7 +92,7 @@ Python 3.12, FastAPI + Uvicorn, SQLAlchemy 2 (async, psycopg 3), Alembic, redis-
 | `REDIS_URL` 또는 `REDIS_SENTINEL_*` | Redis 접속. prd는 Sentinel, 비밀번호는 사내 AES 암호문 | |
 | `RUNTIME_CREDENTIAL_KEY` | Runtime Target 토큰을 DB에 암호화하는 Fernet 키 | **바꾸면 등록된 Target 토큰을 모두 못 읽는다.** 교체하려면 Target을 전부 다시 등록해야 한다 |
 
-호출자: `pr-agentic-service`(relay, 모든 테넌트 대리), `pr-batch`(relay), `ops`(admin, 관리 API 전용).
+호출자: `gaia-api-service`(relay, 모든 테넌트 대리), `batch`(relay), `ops`(admin, 관리 API 전용).
 
 ## 6. 현재 상태와 남은 일
 
