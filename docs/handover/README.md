@@ -57,7 +57,7 @@ flowchart LR
 | PostgreSQL | 유일한 상태 원본. Worker 사이 조율(lease, 행 잠금)도 여기서 한다 | 서비스 전체 중단. readiness 실패 |
 | Redis | 실행 이벤트 전달 전용. 테넌트별 Stream `executor.events.<tenant>` | 이벤트만 지연. Outbox에 쌓였다가 복구 후 순서대로 발행 |
 | 공유 PV (`STORAGE_ROOT`) | 소스 스냅샷, Step 결과(manifest, 출력). Agent·Batch와 같은 경로로 마운트 | 제출과 Step 마감 실패 |
-| Jupyter Runtime Target | 커널 실행. Executor 전용 확장(`deploy/jupyter/extension`)이 필수 | 해당 Target만 OFFLINE, 다른 Target으로 배정 |
+| Jupyter Runtime Target | 커널 실행. Executor 전용 확장이 필수 | 해당 Target만 OFFLINE, 다른 Target으로 배정 |
 | Jupyter PV | 커널 작업공간, 노트북, Artifact. 공유 PV와 별개 저장소 | 노트북·Artifact 조회 실패 |
 
 Executor는 여러 Pod로 떠도 서로 직접 통신하지 않는다. 모든 조율은 PostgreSQL 행(lease, fencing token, `SKIP LOCKED`)으로 한다. 그래서 Pod 수가 바뀌어도 설정 변경 없이 동작한다.
@@ -72,8 +72,7 @@ Python 3.12, FastAPI + Uvicorn, SQLAlchemy 2 (async, psycopg 3), Alembic, redis-
 |---|---|
 | `src/executor_service/` | 서비스 코드 (205개 파일, 약 33,900줄) |
 | `migrations/versions/` | Alembic 리비전 `0001`~`0019` |
-| `deploy/jupyter/` | Executor 전용 Jupyter 이미지와 확장 |
-| `docs/`, `dev_docs/` | 주제별 상세 문서(영문 위주). 이 묶음과 다르면 코드와 이 묶음이 기준 |
+| `docs/` | 주제별 상세 문서(영문 위주). 이 묶음과 다르면 코드와 이 묶음이 기준 |
 | `config.yml`, `config.{dev,stg,prd}.yml` | 설정. 이미지에 함께 들어간다 |
 | `config.example.yml` | 모든 설정 키와 기본값, 한국어 설명. 서비스는 읽지 않는다 |
 

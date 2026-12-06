@@ -54,7 +54,7 @@
 
 **결과.** Pod가 바뀌어도 요청이 끊기지 않고, 두 서비스가 독립 배포된다. 대신 호출자는 이벤트 구독 또는 롱폴(`wait_seconds`)로 완료를 알아내야 한다.
 
-**근거.** 저장소 `docs/architecture-decisions.md` ADR-001, `dev_docs/executor-api.md`.
+**근거.** 저장소 `docs/architecture-decisions.md` ADR-001.
 
 <a id="adr-002"></a>
 ## ADR-002. 저장소 소유를 공유 PV(결과)와 Jupyter PV(작업공간)로 나눈다
@@ -152,7 +152,7 @@
 - 대신 DB 풀, CPU(이벤트 루프 1개), 스레드 풀을 API와 Worker가 나눠 쓴다. 한쪽이 바쁘면 다른 쪽도 느려진다([03 문서 2장](03-운영자-가이드.md#2-부하를-받는-지점)).
 - 이벤트 루프를 막는 코드(동기 파일 I/O)는 반드시 스레드로 보낸다. 원격 I/O 동안 DB 연결을 쥐지 않는다.
 
-**근거.** 프로젝트 전제(폐쇄망, 단일 컨테이너, CPU HPA), `deploy/kubernetes/deployment.yaml`, 공유 폴더 `executor-review/load-test-review-2026-11-22.md`.
+**근거.** 프로젝트 전제(폐쇄망, 단일 컨테이너, CPU HPA), 공유 폴더 `executor-review/load-test-review-2026-11-22.md`.
 
 <a id="adr-008"></a>
 ## ADR-008. 실행 소유권은 DB lease와 fencing token으로 지킨다
@@ -191,7 +191,7 @@
 
 **결과.** 스케일 인·롤링 업데이트에도 사용자 코드가 끊기지 않는다. 대신 Executor와 Jupyter 확장이 하나의 프로토콜로 묶여 함께 배포해야 한다. PR 49가 "같은 커널 프로세스에서만 이어 실행" 검사(`instance_id`)를 더한다.
 
-**근거.** 공유 폴더 `executor-review/reconnect-design.md`, `executor-review/reconnect-side-effects.md`, 확장 `deploy/jupyter/extension/src/executor_resource_extension/executions.py`, `src/executor_service/infrastructure/execution_worker/handover.py`.
+**근거.** 공유 폴더 `executor-review/reconnect-design.md`, `executor-review/reconnect-side-effects.md`, Jupyter 확장의 실행 저널, `src/executor_service/infrastructure/execution_worker/handover.py`.
 
 <a id="adr-010"></a>
 ## ADR-010. 이벤트는 transactional outbox로, 테넌트별 Redis Stream에 발행한다
@@ -264,7 +264,7 @@
 
 **결과.** 사용자 코드는 자기 폴더만 읽고 쓴다. 대신 Jupyter 컨테이너에 root와 capability(`CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETUID`, `SETGID`, `KILL`)가 필요하고, PVC는 UID를 그대로 저장해야 한다(NFS `root_squash`·`all_squash` 불가). `runtime_user_ids`는 지우면 안 된다.
 
-**근거.** 공유 폴더 `executor-review/shared-pv-file-isolation-review-2026-12-03.md`, `deploy/jupyter/README.md` "사용자 격리", 마이그레이션 `0018`.
+**근거.** 공유 폴더 `executor-review/shared-pv-file-isolation-review-2026-12-03.md`, 마이그레이션 `0018`.
 
 <a id="adr-014"></a>
 ## ADR-014. readiness는 DB 스키마와 Worker 수락만, liveness는 Worker 루프 생존을 본다
@@ -297,7 +297,7 @@
 
 **결과.** 배포 파이프라인이 단순하고 무중단이다. 대신 컬럼 정리에 릴리스가 두 번 필요하다.
 
-**근거.** `CONTRIBUTING.md`, `src/executor_service/infrastructure/db/migrations.py`, `docs/startup-migrations.md`.
+**근거.** `src/executor_service/infrastructure/db/migrations.py`, `docs/startup-migrations.md`.
 
 <a id="adr-016"></a>
 ## ADR-016. 설정은 이미지에 넣고 비밀은 해시·암호문으로 둔다
@@ -339,7 +339,7 @@
 
 **결과.** 호출자 분기가 단순하다. 새 오류는 `src/executor_service/domain/errors.py`에 코드와 HTTP 상태를 함께 정의한다.
 
-**근거.** 공유 폴더 `executor-review/error-format-unification-2026-11-01.md`, `dev_docs/errors.md`.
+**근거.** 공유 폴더 `executor-review/error-format-unification-2026-11-01.md`.
 
 <a id="adr-019"></a>
 ## ADR-019. Redis 최소 버전을 6.2로 올리고 `XTRIM MINID`로 보존한다
