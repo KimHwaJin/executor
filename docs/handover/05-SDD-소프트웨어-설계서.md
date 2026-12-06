@@ -7,6 +7,8 @@
 | 미반영 | PR 49(열림): 커널 프로세스 연속성 검사, 리비전 `0020`·`0021` |
 | 관련 문서 | [01 소스코드 설명서](01-소스코드-설명서.md), [02 DB 설계서](02-DB-설계서.md), [03 운영자 가이드](03-운영자-가이드.md), [04 유지보수 가이드](04-유지보수-가이드.md), [06 ADR](06-ADR-아키텍처-결정-기록.md) |
 
+파일 경로는 모두 저장소 루트 기준 전체 경로다(이름만 있는 `config.yml` 등은 루트 파일). 공유 폴더 문서는 공유 폴더 기준 경로로 적는다.
+
 이 문서는 "무엇을, 왜 이런 구조로 만들었나"를 한곳에 모은 설계서다. 파일 단위 설명은 01, 테이블 단위는 02, 결정의 근거와 대안은 06에 있고 여기서는 겹치지 않게 연결만 한다.
 
 ---
@@ -70,7 +72,7 @@ flowchart LR
 | PostgreSQL | 유일한 상태 원본이자 Pod 간 조율 수단 | 02 문서 |
 | Redis | 이벤트 전달 전용. 테넌트별 Stream | `dev_docs/executor-events.md` |
 | 공유 PV | Agent·Executor가 같은 경로로 마운트. 입력 파일과 결과 파일 | `docs/shared-pv-path-contract.md`, `dev_docs/step-result-manifest.md` |
-| Jupyter Runtime Target | 커널 실행. Executor 전용 확장 필수 | `deploy/jupyter/README.md`, `domain/runtime.py` |
+| Jupyter Runtime Target | 커널 실행. Executor 전용 확장 필수 | `deploy/jupyter/README.md`, `src/executor_service/domain/runtime.py` |
 
 ---
 
@@ -82,13 +84,13 @@ flowchart LR
 |---|---|---|
 | F-1 | 코드 묶음을 접수하고 즉시 ID를 돌려준다(비동기) | 제출 유스케이스, `202` 응답 |
 | F-2 | 같은 요청을 다시 보내도 한 번만 실행한다 | 멱등 키 + 요청 지문 |
-| F-3 | SINGLE: Step을 순서대로 실행하고 커널을 정리한다 | `single_runner.py` |
-| F-4 | MULTI: 커널을 유지한 채 Operation을 이어 붙이고 finalize로 끝낸다 | `multi_runner.py`, `multi_lifecycle.py` |
-| F-5 | 취소, Step·Operation 시간 초과 중단, 실패 Step부터 재시도 | `cancellation.py`, `run_finalizer.py`, 보존 세션 |
+| F-3 | SINGLE: Step을 순서대로 실행하고 커널을 정리한다 | `src/executor_service/infrastructure/execution_worker/single_runner.py` |
+| F-4 | MULTI: 커널을 유지한 채 Operation을 이어 붙이고 finalize로 끝낸다 | `src/executor_service/infrastructure/execution_worker/multi_runner.py`, `src/executor_service/infrastructure/execution_worker/multi_lifecycle.py` |
+| F-5 | 취소, Step·Operation 시간 초과 중단, 실패 Step부터 재시도 | `src/executor_service/infrastructure/execution_worker/cancellation.py`, `src/executor_service/infrastructure/execution_worker/run_finalizer.py`, 보존 세션 |
 | F-6 | 결과(출력 전체, 노트북, Artifact)를 조회·다운로드 | 공유 PV 결과, Runtime 저장소, 조회 API |
 | F-7 | 진행 이벤트를 테넌트별로 순서대로 전달 | transactional outbox, Redis Stream |
-| F-8 | Jupyter 서버를 등록·감시하고 용량 안에서 배정 | `runtime_registry/`, `runtime_target_selector.py` |
-| F-9 | 운영자가 접수 중단, 일괄 중지, 데이터 삭제를 할 수 있다 | `maintenance*`, `execution_purge.py` |
+| F-8 | Jupyter 서버를 등록·감시하고 용량 안에서 배정 | `src/executor_service/infrastructure/runtime_registry/`, `src/executor_service/infrastructure/runtime_target_selector.py` |
+| F-9 | 운영자가 접수 중단, 일괄 중지, 데이터 삭제를 할 수 있다 | `src/executor_service/application/maintenance*.py`, `src/executor_service/infrastructure/maintenance*.py`, `src/executor_service/infrastructure/maintenance_runs/`, `src/executor_service/application/execution_purge.py`, `src/executor_service/infrastructure/execution_purge.py` |
 | F-10 | 실패 원인과 시도 이력을 남긴다 | `execution_attempts`, `execution_diagnostics` |
 
 ### 3.2 비기능 요구사항과 제약
@@ -103,7 +105,7 @@ flowchart LR
 | N-6 | 공용 PostgreSQL 연결 예산(max_connections 100) | Pod당 최대 15 연결, 원격 I/O 중 연결 미보유 |
 | N-7 | Redis 장애가 실행을 멈추면 안 된다 | Redis는 이벤트 전달만, readiness에서 제외 |
 | N-8 | 운영 API 문서·MCP는 운영망에서 끈다 | `DOCS_ENABLED`, `MCP_ENABLED` false |
-| N-9 | Python 3.12, 사내 표준 로깅(`hcp.framework.logger`) | `logging_setup.py` |
+| N-9 | Python 3.12, 사내 표준 로깅(`hcp.framework.logger`) | `src/executor_service/logging_setup.py` |
 
 ---
 
@@ -115,15 +117,15 @@ flowchart LR
 
 | 구성요소 | 책임 | 주요 위치 |
 |---|---|---|
-| API 어댑터 | REST·MCP 요청을 명령·조회로 바꾸고 인증한다 | `interfaces/` |
-| 실행 유스케이스 | 검증, 멱등, 저장 | `application/services/` |
-| 조회 | 실행·이력·결과·노트북·Artifact 조회 | `application/execution_queries.py`, `infrastructure/execution_queries/` |
-| Execution Worker | 할 일 선택, claim, 실행, 마감, 회수 | `infrastructure/execution_worker/` |
-| Runtime 경계 | Runtime 종류 독립 계약과 Jupyter 드라이버 | `domain/runtime.py`, `runtime_adapters.py`, `infrastructure/jupyter/` |
-| Runtime 관리 | Target 등록, 감시, 배정 | `runtime_registry/`, `runtime_target_selector.py` |
-| 결과 저장 | 공유 PV 스냅샷·결과 | `result_storage/` |
-| 이벤트 | 이벤트 계약, Outbox, 보존 | `events.py`, `outbox.py`, `event_retention.py` |
-| 운영 | 접수 중단, 일괄 중지, purge, 진단 | `maintenance*`, `execution_purge.py`, `diagnostic_*` |
+| API 어댑터 | REST·MCP 요청을 명령·조회로 바꾸고 인증한다 | `src/executor_service/interfaces/` |
+| 실행 유스케이스 | 검증, 멱등, 저장 | `src/executor_service/application/services/` |
+| 조회 | 실행·이력·결과·노트북·Artifact 조회 | `src/executor_service/application/execution_queries.py`, `src/executor_service/infrastructure/execution_queries/` |
+| Execution Worker | 할 일 선택, claim, 실행, 마감, 회수 | `src/executor_service/infrastructure/execution_worker/` |
+| Runtime 경계 | Runtime 종류 독립 계약과 Jupyter 드라이버 | `src/executor_service/domain/runtime.py`, `src/executor_service/infrastructure/runtime_adapters.py`, `src/executor_service/infrastructure/jupyter/` |
+| Runtime 관리 | Target 등록, 감시, 배정 | `src/executor_service/infrastructure/runtime_registry/`, `src/executor_service/infrastructure/runtime_target_selector.py` |
+| 결과 저장 | 공유 PV 스냅샷·결과 | `src/executor_service/infrastructure/result_storage/` |
+| 이벤트 | 이벤트 계약, Outbox, 보존 | `src/executor_service/infrastructure/events.py`, `src/executor_service/infrastructure/outbox.py`, `src/executor_service/infrastructure/event_retention.py` |
+| 운영 | 접수 중단, 일괄 중지, purge, 진단 | `src/executor_service/application/maintenance*.py`, `src/executor_service/infrastructure/maintenance*.py`, `src/executor_service/infrastructure/maintenance_runs/`, `src/executor_service/application/execution_purge.py`, `src/executor_service/infrastructure/execution_purge.py`, `src/executor_service/infrastructure/diagnostic_*` |
 
 ### 4.2 프로세스(동시성) 뷰
 
@@ -193,7 +195,7 @@ ERD와 테이블 정의는 [02 문서](02-DB-설계서.md).
 
 ### 5.1 Execution 상태 기계
 
-전이 표의 원본은 `domain/transitions.py`이며 다이어그램은 [02 문서 2.3](02-DB-설계서.md#23-상태와-전이)에 있다. 요약:
+전이 표의 원본은 `src/executor_service/domain/transitions.py`이며 다이어그램은 [02 문서 2.3](02-DB-설계서.md#23-상태와-전이)에 있다. 요약:
 
 | 현재 | 다음 | 계기 |
 |---|---|---|
@@ -210,10 +212,10 @@ ERD와 테이블 정의는 [02 문서](02-DB-설계서.md).
 |---|---|---|
 | 제출 | 검증 → 멱등 조회 → 스냅샷(연결 없이) → INSERT → 202 → 같은 Pod Worker wake | 01 문서 4.1 |
 | SINGLE 실행 | admission → claim(Target, fencing, lease, Attempt) → 작업공간·노트북·커널 → Step마다 저널 실행·결과 봉인·DB 반영 → 노트북 반영 → 커널 삭제 → 완료 이벤트 | 01 문서 4.2 |
-| MULTI | 첫 Operation 후 WAITING_FOR_OPERATION(커널 유지) → Operation 추가 시 같은 Target·커널로 QUEUED → … → finalize 또는 대기 초과로 종료 | `multi_runner.py`, `multi_lifecycle.py` |
-| 취소 | API가 CANCEL_REQUESTED → Worker가 취소 lease 획득, fencing 증가 → 커널 interrupt·확인 → CANCELLED | `cancellation.py` |
-| 시간 초과 | Step·Operation 한도 초과 → interrupt → 멈춤 확인 결과(`runtime_abort_status`)로 실패 확정 | `run_finalizer.py` |
-| 실패 후 재시도 | TOOL_ERROR면 커널 1시간 보존 → `POST retry` → 같은 커널에서 실패 Step부터 | `claiming.py` 보존 세션 |
+| MULTI | 첫 Operation 후 WAITING_FOR_OPERATION(커널 유지) → Operation 추가 시 같은 Target·커널로 QUEUED → … → finalize 또는 대기 초과로 종료 | `src/executor_service/infrastructure/execution_worker/multi_runner.py`, `src/executor_service/infrastructure/execution_worker/multi_lifecycle.py` |
+| 취소 | API가 CANCEL_REQUESTED → Worker가 취소 lease 획득, fencing 증가 → 커널 interrupt·확인 → CANCELLED | `src/executor_service/infrastructure/execution_worker/cancellation.py` |
+| 시간 초과 | Step·Operation 한도 초과 → interrupt → 멈춤 확인 결과(`runtime_abort_status`)로 실패 확정 | `src/executor_service/infrastructure/execution_worker/run_finalizer.py` |
+| 실패 후 재시도 | TOOL_ERROR면 커널 1시간 보존 → `POST retry` → 같은 커널에서 실패 Step부터 | `src/executor_service/infrastructure/execution_worker/claiming.py` 보존 세션 |
 | 스케일 인 | SIGTERM → claim 중단 → 30초 대기 → 남은 Step은 handover 기록 → 다른 Pod가 저널 재생 | 01 문서 5.2 |
 | Pod 크래시 | lease 60초 만료 → lease-recovery가 저널 있으면 인계, 없으면 LEASE_EXPIRED | 01 문서 5.2 |
 | 스케일 아웃 | 새 Pod 기동 정리 → 1초 폴링으로 대기 실행을 나눠 가짐. 설정 불필요 | 03 문서 3장 |
@@ -259,15 +261,15 @@ ERD와 테이블 정의는 [02 문서](02-DB-설계서.md).
 
 ### 6.4 이벤트
 
-Redis Stream `executor.events.{tenant}`, 봉투 필드 `event_id`, `event_type`, `schema_version`("1.0"), `execution_id`, `event_sequence`, `payload`, `occurred_at`, `tenant_id`. 이벤트 8종과 payload는 `infrastructure/events.py`, 소비자 안내는 `dev_docs/executor-events.md`. 보장: 실행 단위 순서, at-least-once.
+Redis Stream `executor.events.{tenant}`, 봉투 필드 `event_id`, `event_type`, `schema_version`("1.0"), `execution_id`, `event_sequence`, `payload`, `occurred_at`, `tenant_id`. 이벤트 8종과 payload는 `src/executor_service/infrastructure/events.py`, 소비자 안내는 `dev_docs/executor-events.md`. 보장: 실행 단위 순서, at-least-once.
 
 ### 6.5 오류 형식
 
-`{"error": {"code", "message", "details"}}`. `code`는 대문자 snake_case이고 호출자는 이것으로만 분기한다. 코드 목록은 `domain/errors.py`, 문서는 `dev_docs/errors.md`. DB 연결 문제는 `503 DATABASE_UNAVAILABLE`(재시도 가능), 그 외 예기치 못한 오류는 `500 INTERNAL_ERROR`.
+`{"error": {"code", "message", "details"}}`. `code`는 대문자 snake_case이고 호출자는 이것으로만 분기한다. 코드 목록은 `src/executor_service/domain/errors.py`, 문서는 `dev_docs/errors.md`. DB 연결 문제는 `503 DATABASE_UNAVAILABLE`(재시도 가능), 그 외 예기치 못한 오류는 `500 INTERNAL_ERROR`.
 
 ### 6.6 Runtime 계약 (Executor ↔ Jupyter 확장)
 
-Executor 쪽 계약은 `domain/runtime.py`의 `RuntimeDriver`, Jupyter 쪽 구현은 확장 라우트 `/executor/kernels/{id}/executions`(저널), `/executor/resource-status`, `/executor/kernel-usage`, `/executor/storage/...`. 확장과 Executor는 함께 버전을 관리하며, 새 필드는 "없으면 예전처럼" 동작하게 만든다.
+Executor 쪽 계약은 `src/executor_service/domain/runtime.py`의 `RuntimeDriver`, Jupyter 쪽 구현은 확장 라우트 `/executor/kernels/{id}/executions`(저널), `/executor/resource-status`, `/executor/kernel-usage`, `/executor/storage/...`. 확장과 Executor는 함께 버전을 관리하며, 새 필드는 "없으면 예전처럼" 동작하게 만든다.
 
 ---
 
@@ -307,11 +309,11 @@ Executor 쪽 계약은 `domain/runtime.py`의 `RuntimeDriver`, Jupyter 쪽 구�
 
 | 요구 | ADR | 핵심 코드 | 검증 |
 |---|---|---|---|
-| N-2 단일 컨테이너 | ADR-007 | `container.py`, `worker.py` | `test_main.py`, `test_http_endpoints.py` |
-| N-3 HPA | ADR-004, ADR-009, ADR-014 | `work_admission.py`, `cluster_passes.py`, `worker.py stop` | `test_work_admission.py`, `test_worker_drain.py`, `test_multi_worker_postgres.py` |
-| N-4 중복·혼입 방지 | ADR-008 | `execution_leases.py`, `claiming.py`, `result_storage/paths.py` | `test_lease_*`, `test_cancellation_ownership.py` |
-| F-7 이벤트 | ADR-010 | `event_writer/`, `outbox.py` | `test_events.py`, `test_tenant_event_streams.py` |
-| F-1, F-2 비동기·멱등 | ADR-001, ADR-011 | `submission.py`, `fingerprints.py` | `test_execution_service.py` |
-| N-5 사용자 격리 | ADR-013 | `runtime_user_ids.py`, 확장 `provisioner.py`·`isolation.py` | `test_runtime_user_ids.py`, 확장 `test_user_isolation.py` |
-| F-8 Runtime | ADR-006, ADR-012 | `runtime_adapters.py`, `runtime_target_selector.py` | `test_runtime_adapters.py`, `test_target_selector_logging.py` |
-| 저장소 분리 | ADR-002 | `result_storage/`, `runtime_storage.py` | `test_result_storage.py`, `test_runtime_storage_access.py` |
+| N-2 단일 컨테이너 | ADR-007 | `src/executor_service/container.py`, `src/executor_service/infrastructure/execution_worker/worker.py` | `tests/test_main.py`, `tests/test_http_endpoints.py` |
+| N-3 HPA | ADR-004, ADR-009, ADR-014 | `src/executor_service/infrastructure/execution_worker/work_admission.py`, `src/executor_service/infrastructure/cluster_passes.py`, `src/executor_service/infrastructure/execution_worker/worker.py stop` | `tests/test_work_admission.py`, `tests/test_worker_drain.py`, `tests/test_multi_worker_postgres.py` |
+| N-4 중복·혼입 방지 | ADR-008 | `src/executor_service/infrastructure/execution_leases.py`, `src/executor_service/infrastructure/execution_worker/claiming.py`, `src/executor_service/infrastructure/result_storage/paths.py` | `tests/test_lease_*`, `tests/test_cancellation_ownership.py` |
+| F-7 이벤트 | ADR-010 | `src/executor_service/infrastructure/execution_worker/event_writer/`, `src/executor_service/infrastructure/outbox.py` | `tests/test_events.py`, `tests/test_tenant_event_streams.py` |
+| F-1, F-2 비동기·멱등 | ADR-001, ADR-011 | `src/executor_service/application/services/submission.py`, `src/executor_service/domain/fingerprints.py` | `tests/test_execution_service.py` |
+| N-5 사용자 격리 | ADR-013 | `src/executor_service/infrastructure/runtime_user_ids.py`, 확장 `deploy/jupyter/extension/src/executor_resource_extension/provisioner.py`·`deploy/jupyter/extension/src/executor_resource_extension/isolation.py` | `tests/test_runtime_user_ids.py`, 확장 `deploy/jupyter/extension/tests/test_user_isolation.py` |
+| F-8 Runtime | ADR-006, ADR-012 | `src/executor_service/infrastructure/runtime_adapters.py`, `src/executor_service/infrastructure/runtime_target_selector.py` | `tests/test_runtime_adapters.py`, `tests/test_target_selector_logging.py` |
+| 저장소 분리 | ADR-002 | `src/executor_service/infrastructure/result_storage/`, `src/executor_service/infrastructure/runtime_storage.py` | `tests/test_result_storage.py`, `tests/test_runtime_storage_access.py` |
