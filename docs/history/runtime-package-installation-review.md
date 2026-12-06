@@ -1,6 +1,6 @@
 # 실행 중 Python 패키지 추가 설치 검토
 
-- 상태: 검토 완료, 요구사항 미확정 ([DD-010](deferred-decisions.md#dd-010-execution-scoped-python-package-installation))
+- 상태: 검토 완료, 요구사항 미확정 ([DD-010](../deferred-decisions.md#dd-010-execution-scoped-python-package-installation))
 - 검토일: 2026-10-19
 - 근거: 코드·이미지 정의 정독. 실제 설치 동작은 아직 실측하지 않았다.
 

@@ -114,3 +114,49 @@ the Run ID after losing a client response or restarting Executor.
 Unexpected Worker loss is reconciled independently of an operator-requested Maintenance Run. Each
 new Worker fences expired `RUNNING` leases before accepting work, records `LEASE_EXPIRED`, and then
 cleans the owned Runtime session asynchronously under the persisted cleanup reservation.
+
+## Purging finished Executions
+
+Nothing is purged automatically. An operator removes data of `SUCCEEDED`, `FAILED` and
+`CANCELLED` Executions with one admin-only call:
+
+```text
+POST /api/v1/maintenance/execution-purges
+```
+
+```json
+{
+  "scope": "RECORDS",
+  "tenant_id": "dtest-agent-service",
+  "finished_before": "2026-09-01T00:00:00Z",
+  "dry_run": true
+}
+```
+
+| Scope | Removes | Keeps |
+|---|---|---|
+| `RECORDS` | Steps, Step attempts, events, diagnostics, the stored Step results under `executor/executions/{id}` | The Execution row (marked `records_purged_at`), its Attempts and Operations, Artifact rows and files |
+| `ARTIFACTS` | PV Artifact files; rows become `DELETED` | Everything else, including notebooks |
+| `ALL` | The Execution, every record of it, its stored results and its whole workspace folder | Nothing |
+
+Filters combine with AND: `tenant_id`, `user_id`, `project_id`, `session_id`, `execution_id`,
+`finished_before`, `finished_after`, `statuses`. At least one of the first six is required, so
+an empty body cannot select everything. `limit` (default 100, at most 500) bounds one call and
+the oldest Executions go first; repeat while `remaining` is above zero. `dry_run: true` returns
+the same counts without removing anything.
+
+The response reports `matched`, `eligible`, `purged`, `remaining` and `skipped` by reason:
+
+- `runtime_session_held`: a kernel is kept for a retry or still awaits cleanup.
+- `events_unpublished`: the Outbox has not yet published the Execution's events.
+- `storage_unavailable`: no Runtime Target deleted the files. Nothing of these Executions was
+  removed; call again later.
+
+`ARTIFACTS` and `ALL` delete files through a Runtime Target, so they need a Jupyter image whose
+extension has `POST /executor/storage/files/delete` and `/executor/storage/workspaces/delete`.
+With an older image the call reports `storage_unavailable` and removes nothing. `RECORDS` needs
+only the Executor. Each Execution is purged in its own transaction with files first, so an
+interrupted call leaves every Execution either untouched or still selectable by the same request.
+
+An Execution purged with `RECORDS` cannot be retried, and its Step, event and result reads return
+empty lists. `ALL` also removes the Execution's rows from Maintenance Run target lists.

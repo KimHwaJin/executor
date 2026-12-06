@@ -1,7 +1,8 @@
 # Execution failure and recovery
 
-PostgreSQL is the source of truth for recovery state. Redis Streams wakes workers, but a missing or
-duplicate wake-up does not decide an Execution outcome. Workers claim `QUEUED` rows transactionally,
+PostgreSQL is the source of truth for recovery state. Workers find work by reading PostgreSQL every
+second (and at once after a local commit); Redis carries only Agent-facing events and never decides
+an Execution outcome. Workers claim `QUEUED` rows transactionally,
 renew leases while a Jupyter cell is running, and reconcile expired leases.
 
 ## Failure classification
@@ -36,6 +37,14 @@ A successful or cancelled Execution has no `failure_type` and uses `NOT_RETRYABL
 Explicit retry is currently restricted to `SINGLE`. MULTI Tool failures return to
 `WAITING_FOR_OPERATION` and accept a correction Operation. MULTI Runtime-state loss remains
 non-retryable because a new kernel cannot reconstruct prior in-memory cell state safely.
+
+Waiting MULTI Executions are checked by one Pod every `EXECUTION_HEARTBEAT_SECONDS`, with no
+limit on how many wait. Deadlines (`operation_wait_expires_at`, `execution_expires_at`), a missing
+or disabled Target, and a missing session reference are settled from the database without a
+Runtime call. For the rest, each Target is asked once for its kernel list (`GET /api/kernels`),
+all Targets at the same time; a session absent from its Target's list fails
+`RUNTIME_SESSION_LOST`. A Target that does not answer leaves only its own sessions for the next
+pass, with a `MULTI_SESSION_PROBE` diagnostic on each.
 
 Step and Operation timeouts run a bounded Runtime abort workflow. Executor first records
 `runtime_abort_status=PENDING`, requests a driver-specific abort, and waits up to
@@ -175,7 +184,11 @@ deadline, so a five-day cell is not cancelled by the 30-second REST timeout. Web
 still detects a broken connection, which becomes `RUNTIME_UNAVAILABLE`.
 
 The Executor heartbeat runs in a separate asynchronous task and continues to renew the PostgreSQL
-lease while `execute_cell` is waiting for Jupyter output.
+lease while `execute_cell` is waiting for Jupyter output. When a renewal finds the lease taken
+(typically after PostgreSQL was unreachable for longer than `EXECUTION_LEASE_SECONDS`), the job
+stops at once instead of following its Step to the end: it frees its dispatcher slot, writes
+nothing, and leaves the kernel, the handover and the outcome to the Worker that now owns the
+Execution.
 
 ## Verification
 

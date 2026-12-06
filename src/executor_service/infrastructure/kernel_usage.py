@@ -32,6 +32,9 @@ from executor_service.infrastructure.db.models import (
     ExecutionORM,
     ExecutionStepAttemptORM,
 )
+from executor_service.infrastructure.runtime_drivers import (
+    RuntimeDriverProvider,
+)
 from executor_service.infrastructure.runtime_registry import (
     RuntimeTargetRegistry,
 )
@@ -55,8 +58,7 @@ class FleetRuntimeKernels:
         driver_factory: RuntimeDriverFactory,
     ) -> None:
         self._session_factory = session_factory
-        self._registry = registry
-        self._driver_factory = driver_factory
+        self._drivers = RuntimeDriverProvider(registry, driver_factory)
 
     async def execution_usage(
         self, execution: ExecutionDetailView
@@ -218,13 +220,7 @@ class FleetRuntimeKernels:
     async def _driver(self, target_id: UUID) -> AsyncIterator[RuntimeDriver]:
         async with self._session_factory() as session:
             target = await required_target(session, target_id)
-        driver = self._driver_factory.create(
-            target.runtime_type,
-            target.connection_config,
-            self._registry.resolve_credential(
-                target.credential_ref, target.credential_ciphertext
-            ),
-        )
+        driver = self._drivers.create(target)
         try:
             yield driver
         finally:

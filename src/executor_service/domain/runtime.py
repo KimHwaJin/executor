@@ -299,6 +299,14 @@ class RuntimeStorage(Protocol):
 
     async def write_text(self, path: str, content: str) -> None: ...
 
+    async def delete_files(self, paths: list[str]) -> None:
+        """Remove files; one already gone is not an error."""
+        ...
+
+    async def delete_workspace(self, workspace_path: str) -> None:
+        """Remove an Execution's workspace; one already gone is not an error."""
+        ...
+
 
 class RuntimeDriver(RuntimeStorage, Protocol):
     async def close(self) -> None: ...
@@ -328,6 +336,10 @@ class RuntimeDriver(RuntimeStorage, Protocol):
         ...
 
     async def session_exists(self, session_id: str) -> bool: ...
+
+    async def list_session_ids(self) -> frozenset[str]:
+        """Every session the Runtime holds now, read in one call."""
+        ...
 
     async def start_execution(
         self, session_id: str, request_id: UUID, code: str

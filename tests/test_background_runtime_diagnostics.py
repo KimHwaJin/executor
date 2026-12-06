@@ -69,6 +69,11 @@ async def _observation(
         return RuntimeObservation.capture(row)
 
 
+class _AllSessions(frozenset[str]):
+    def __contains__(self, _item: object) -> bool:
+        return True
+
+
 class BackgroundDriver:
     fault: ClassVar[str] = ""
     close_fails: ClassVar[bool] = False
@@ -89,6 +94,12 @@ class BackgroundDriver:
         if self.fault == "probe":
             raise RuntimeDriverError("Runtime status=503 password=do-not-log")
         return self.fault != "missing"
+
+    async def list_session_ids(self) -> frozenset[str]:
+        self.probed.append("*")
+        if self.fault == "probe":
+            raise RuntimeDriverError("Runtime status=503 password=do-not-log")
+        return frozenset() if self.fault == "missing" else _AllSessions()
 
     async def close(self) -> None:
         if self.close_fails:
@@ -456,7 +467,7 @@ async def test_stale_missing_session_probe_cannot_fail_new_operation(
     factory = create_session_factory(engine)
     _driver(monkeypatch)
 
-    async def probe(_self: Any, _session_id: str) -> bool:
+    async def probe(_self: Any) -> frozenset[str]:
         async with factory() as session, session.begin():
             await session.execute(
                 update(ExecutionORM)
@@ -465,9 +476,9 @@ async def test_stale_missing_session_probe_cannot_fail_new_operation(
                 )
                 .values(version=observation.version + 1, fencing_token=2)
             )
-        return False
+        return frozenset()
 
-    monkeypatch.setattr(BackgroundDriver, "session_exists", probe)
+    monkeypatch.setattr(BackgroundDriver, "list_session_ids", probe)
     worker, redis = _worker(engine, tmp_path)
     try:
         await worker._multi_lifecycle.audit()

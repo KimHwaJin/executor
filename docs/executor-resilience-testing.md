@@ -499,7 +499,7 @@ uv run python scripts/docker_interrupted_result_e2e.py \
   --actions kill pause --report test-results/hard-loss-results.json
 ```
 
-See [hard-loss validation](hard-loss-result-validation.md) for the recovery
+See [hard-loss validation](history/hard-loss-result-validation.md) for the recovery
 contract, explicit missing-result semantics, current measurements and gaps.
 This does not automatically restart user code or reconstruct an interrupted
 Step from unpublished private files.
@@ -511,7 +511,7 @@ SIGTERM use an isolated Docker stack, without changing the normal local service:
 uv run python scripts/docker_interrupted_result_e2e.py
 ```
 
-See [Docker interruption validation](docker-interrupted-result-validation.md)
+See [Docker interruption validation](history/docker-interrupted-result-validation.md)
 for the SINGLE/MULTI × basic/ml matrix, storage/event assertions, notebook
 freshness fix, cleanup rules, and explicit limitations. The older baselines
 below describe their historical contracts and are not current event schemas.

@@ -401,6 +401,80 @@ class NotebookPermissionTests(unittest.TestCase):
                         self.assertFalse(path.exists())
                     self.assertEqual(list(root.glob(".execution.ipynb.*")), [])
 
+    def test_deletes_files_and_counts_the_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            storage = RuntimeStorage(root)
+            workspace = "users/u1/projects/p1/sessions/s1/executions/e1"
+            storage.prepare_workspace(workspace, "users/u1", UID)
+            kept = root / workspace / "artifacts/plots/kept.png"
+            gone = root / workspace / "artifacts/plots/gone.png"
+            kept.write_bytes(b"k")
+            gone.write_bytes(b"g")
+
+            result = storage.delete_files(
+                [
+                    f"{workspace}/artifacts/plots/gone.png",
+                    f"{workspace}/artifacts/plots/never.png",
+                ]
+            )
+
+            self.assertEqual(result, {"deleted": 1, "missing": 1})
+            self.assertTrue(kept.exists())
+            self.assertFalse(gone.exists())
+            with self.assertRaises(StoragePathError):
+                storage.delete_files([f"{workspace}/artifacts/plots"])
+            with self.assertRaises(StoragePathError):
+                storage.delete_files([f"{workspace}/../e2/x"])
+
+    def test_delete_files_removes_a_link_not_its_target(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            storage = RuntimeStorage(root)
+            workspace = "users/u1/projects/p1/sessions/s1/executions/e1"
+            storage.prepare_workspace(workspace, "users/u1", UID)
+            outside = root / "outside.txt"
+            outside.write_text("keep")
+            link = root / workspace / "artifacts/other/link.txt"
+            link.symlink_to(outside)
+
+            storage.delete_files([f"{workspace}/artifacts/other/link.txt"])
+
+            self.assertFalse(link.is_symlink())
+            self.assertEqual(outside.read_text(), "keep")
+
+    def test_deletes_only_an_execution_workspace(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            storage = RuntimeStorage(root)
+            session = "users/u1/projects/p1/sessions/s1"
+            workspace = f"{session}/executions/e1"
+            sibling = f"{session}/executions/e2"
+            storage.prepare_workspace(workspace, "users/u1", UID)
+            storage.prepare_workspace(sibling, "users/u1", UID)
+            (root / workspace / "artifacts/plots/a.png").write_bytes(b"a")
+            outside = root / "outside"
+            outside.mkdir()
+            (outside / "keep.txt").write_text("keep")
+            (root / workspace / "artifacts/other/out").symlink_to(
+                outside, target_is_directory=True
+            )
+
+            self.assertEqual(
+                storage.delete_workspace(workspace), {"deleted": True}
+            )
+            self.assertEqual(
+                storage.delete_workspace(workspace), {"deleted": False}
+            )
+
+            self.assertFalse((root / workspace).exists())
+            self.assertTrue((root / sibling).is_dir())
+            self.assertEqual((outside / "keep.txt").read_text(), "keep")
+            for refused in (session, "users/u1", f"{session}/executions"):
+                with self.assertRaises(StoragePathError):
+                    storage.delete_workspace(refused)
+            self.assertTrue((root / sibling).is_dir())
+
 
 if __name__ == "__main__":
     unittest.main()

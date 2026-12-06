@@ -47,6 +47,9 @@ from executor_service.infrastructure.execution_worker.event_writer import (
     add_operation_completed_event,
     add_step_history_completed_event,
 )
+from executor_service.infrastructure.execution_worker.execution_state import (
+    skip_pending_steps,
+)
 from executor_service.infrastructure.execution_worker.handover import (
     begin_handover,
     running_step_attempt,
@@ -498,18 +501,7 @@ class ExecutionRunFinalizer:
                             != RetryStrategy.NOT_RETRYABLE
                         ),
                     )
-                await session.execute(
-                    update(ExecutionStepORM)
-                    .where(
-                        ExecutionStepORM.execution_id == lease.execution_id,
-                        ExecutionStepORM.status == StepStatus.PENDING,
-                    )
-                    .values(
-                        status=StepStatus.SKIPPED,
-                        finished_at=now,
-                        updated_at=now,
-                    )
-                )
+                await skip_pending_steps(session, lease.execution_id, now)
                 await session.execute(
                     update(ExecutionStepAttemptORM)
                     .where(

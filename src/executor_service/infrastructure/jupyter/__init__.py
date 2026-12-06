@@ -111,6 +111,9 @@ class JupyterRuntimeDriver:
     async def session_exists(self, session_id: str) -> bool:
         return await self._sessions.exists(session_id)
 
+    async def list_session_ids(self) -> frozenset[str]:
+        return await self._sessions.list_ids()
+
     async def start_execution(
         self, session_id: str, request_id: UUID, code: str
     ) -> None:
@@ -174,6 +177,12 @@ class JupyterRuntimeDriver:
 
     async def write_text(self, path: str, content: str) -> None:
         await self._storage.write_text(path, content)
+
+    async def delete_files(self, paths: list[str]) -> None:
+        await self._storage.delete_files(paths)
+
+    async def delete_workspace(self, workspace_path: str) -> None:
+        await self._storage.delete_workspace(workspace_path)
 
     def open_file(
         self, path: str, range_header: str | None

@@ -357,7 +357,7 @@ must be addressed before deleting history while retaining usable Artifacts.
 - Decision: record elapsed-time measurement options first; decide implementation
   together with API timeout behavior. No new timing fields, migrations, or
   execution behavior changes are authorized by this discussion alone.
-- Review: [Execution 시간 정책 검토](execution-time-contract-review.md).
+- Review: [Execution 시간 정책 검토](history/execution-time-contract-review.md).
 - Open: distinguish total elapsed, scheduling wait, execution processing,
   Agent/retry wait, and runtime elapsed time; determine which existing timestamps
   suffice and which intervals require durable measurement. Do not label
@@ -373,6 +373,6 @@ must be addressed before deleting history while retaining usable Artifacts.
   implement Executor-owned installation into an execution-local `.pkgs/` directory appended to
   `sys.path` through a `.pth` hook. No API, image, or execution behavior change is authorized by
   this review alone.
-- Review: [실행 중 Python 패키지 추가 설치 검토](runtime-package-installation-review.md).
+- Review: [실행 중 Python 패키지 추가 설치 검토](history/runtime-package-installation-review.md).
 - Open: package allowlist ownership, per-profile constraints generation, duplicate dependency
   disk usage, `.pkgs/` cleanup policy, and whether mid-execution additions are in scope.

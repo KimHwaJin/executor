@@ -26,6 +26,7 @@ authoritative state store and execution happens asynchronously through the Worke
 | GET | `/executions/{execution_id}/diagnostics` | Cursor-paginated failure observations; [field contract](../dev_docs/execution-diagnostics.md) |
 | GET | `/executions/{execution_id}/artifacts` | Artifact history |
 | POST | `/executions/{execution_id}/artifacts` | Materialize Agent-authored text on Runtime storage |
+| GET | `/artifacts` | Artifacts across Executions, newest first; see [Artifact list](#artifact-list) |
 | GET | `/artifacts/{artifact_id}` | One registered Artifact and lineage |
 | GET | `/artifacts/{artifact_id}/content` | Stream registered PV Artifact bytes with optional Range |
 | GET | `/executions/{execution_id}/notebook` | Paginated Runtime-owned notebook summary or full cells |
@@ -213,6 +214,24 @@ Execution detail exposes notebook projection separately under `workspace.noteboo
 The state begins as `NOT_STARTED`, becomes `PENDING` only while a projection is attempted, and
 finishes as `SUCCEEDED` or `FAILED`. Code execution and its shared-volume result remain successful
 even when this user-facing notebook projection fails.
+
+## Artifact list
+
+`GET /artifacts` lists Artifacts of the caller's tenant without naming an Execution, newest
+first. It follows the Execution list's owner rule: with `X-User-Id` a caller sees only its own
+Artifacts, and a system caller may pass `user_id`. Filters combine:
+
+| Query | Meaning |
+|---|---|
+| `user_id`, `project_id`, `session_id` | Owner and scope of the producing Execution |
+| `execution_id` | One Execution |
+| `status` | `AVAILABLE`, `INCOMPLETE` or `DELETED`; omitted returns all |
+| `created_after`, `created_before` | Artifact registration time, ISO 8601 (`after` inclusive) |
+| `cursor`, `limit` | Cursor pagination, `limit` up to 1000 |
+
+Each item names its Execution in `produced_by.execution_id`. Artifacts stay listed after a
+`RECORDS` purge of their Execution (see [Executor Maintenance](executor-maintenance.md#purging-finished-executions));
+an `ARTIFACTS` purge leaves the rows with `status=DELETED`.
 
 ## Result retrieval and report materialization
 

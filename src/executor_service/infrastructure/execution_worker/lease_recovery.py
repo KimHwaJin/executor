@@ -3,8 +3,9 @@
 import logging
 from dataclasses import asdict
 from datetime import datetime
+from uuid import UUID
 
-from sqlalchemy import or_, select, update
+from sqlalchemy import Row, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from executor_service.domain.diagnostics import DiagnosticCategory
@@ -41,6 +42,9 @@ from executor_service.infrastructure.execution_worker.event_writer import (
     add_execution_completed_event,
     add_operation_completed_event,
     add_step_history_completed_event,
+)
+from executor_service.infrastructure.execution_worker.execution_state import (
+    skip_pending_steps,
 )
 from executor_service.infrastructure.execution_worker.handover import (
     begin_handover,
@@ -79,6 +83,12 @@ class LeaseRecoveryProcessor:
         return recovery.execution_count
 
     async def fence_expired_leases(self) -> ExpiredLeaseRecovery:
+        """Fail every RUNNING Execution whose Worker stopped renewing its lease.
+
+        A Step still running on its kernel is handed over instead. Kernels
+        to delete are returned; ``cleanup_targets`` deletes them after the
+        transaction commits.
+        """
         now = utc_now()
         cleanup_targets: list[RuntimeObservation] = []
         stale_notebooks: list[RuntimeObservation] = []
@@ -105,211 +115,10 @@ class LeaseRecoveryProcessor:
                 recovered_count += 1
                 if await self._hand_over(session, execution, now):
                     continue
-                running_step_attempts = list(
-                    await session.execute(
-                        select(
-                            ExecutionStepAttemptORM.execution_step_id,
-                            ExecutionStepAttemptORM.execution_attempt_id,
-                        ).where(
-                            ExecutionStepAttemptORM.execution_id
-                            == execution.id,
-                            ExecutionStepAttemptORM.status
-                            == StepStatus.RUNNING,
-                        )
-                    )
-                )
-                recovery_failure_type = (
-                    execution.failure_type
-                    if execution.runtime_abort_status
-                    == RuntimeAbortStatus.PENDING
-                    and execution.failure_type
-                    in {
-                        FailureType.STEP_TIMEOUT,
-                        FailureType.OPERATION_TIMEOUT,
-                    }
-                    else FailureType.LEASE_EXPIRED
-                )
-                retry_strategy = (
-                    RetryStrategy.NOT_RETRYABLE
-                    if execution.operation_mode == OperationMode.MULTI
-                    else RetryStrategy.FROM_START
-                )
-                attempt = await session.scalar(
-                    select(ExecutionAttemptORM)
-                    .where(
-                        ExecutionAttemptORM.execution_id == execution.id,
-                        ExecutionAttemptORM.status == AttemptStatus.RUNNING,
-                    )
-                    .with_for_update()
-                )
-                require_execution_transition(
-                    execution.status, ExecutionStatus.FAILED
-                )
-                execution.status = ExecutionStatus.FAILED
-                execution.error_message = (
-                    "Worker lease expired while Runtime abort was pending; "
-                    "the abandoned session requires cleanup."
-                    if recovery_failure_type
-                    in {
-                        FailureType.STEP_TIMEOUT,
-                        FailureType.OPERATION_TIMEOUT,
-                    }
-                    else "Worker lease expired; execution requires retry."
-                )
-                execution.failure_type = recovery_failure_type
-                execution.finished_at = now
-                execution.updated_at = now
-                execution.lease_owner = None
-                execution.lease_expires_at = None
-                execution.heartbeat_at = None
-                execution.fencing_token += 1
-                execution.retry_strategy = retry_strategy
-                execution.retry_from_sequence = (
-                    0 if retry_strategy == RetryStrategy.FROM_START else None
-                )
-                execution.retained_runtime_session_until = None
-                execution.recovery_count += 1
-                execution.runtime_session_cleanup_status = (
-                    RuntimeSessionCleanupStatus.PENDING
-                    if execution.runtime_session_id is not None
-                    else RuntimeSessionCleanupStatus.NOT_REQUIRED
-                )
-                execution.version += 1
-                # A dead/frozen Worker cannot run its interruption handler.
-                # A previous successful projection says nothing about the
-                # latest Step or an interrupted projection. Invalidate it in
-                # the same fenced transaction as the failed state/events.
-                # Never scan private partial files or rewrite the notebook.
-                if (
-                    execution.notebook_path is not None
-                    and execution.notebook_projection_status != "FAILED"
-                ):
-                    error = NotebookProjectionInterruptedError(
-                        "Worker lease expiry"
-                    )
-                    execution.notebook_projection_status = "FAILED"
-                    execution.notebook_projection_error = str(error)
-                    execution.notebook_projected_at = None
-                    session.add(
-                        ExecutionDiagnosticORM(
-                            execution_id=execution.id,
-                            attempt_id=attempt.id if attempt else None,
-                            operation_id=execution.active_operation_id,
-                            fencing_token=execution.fencing_token,
-                            detail=asdict(
-                                diagnostic_for(
-                                    error,
-                                    phase="NOTEBOOK_LEASE_EXPIRED",
-                                    category=DiagnosticCategory.NOTEBOOK,
-                                )
-                            ),
-                            occurred_at=now,
-                            created_at=now,
-                            updated_at=now,
-                            created_by_client=execution.updated_by_client,
-                            created_by=execution.updated_by,
-                            updated_by_client=execution.updated_by_client,
-                            updated_by=execution.updated_by,
-                        )
-                    )
+                if await self._fail_expired(session, execution, now):
                     stale_notebooks.append(
                         RuntimeObservation.capture(execution)
                     )
-                await session.execute(
-                    update(ExecutionAttemptORM)
-                    .where(
-                        ExecutionAttemptORM.execution_id == execution.id,
-                        ExecutionAttemptORM.status == AttemptStatus.RUNNING,
-                    )
-                    .values(
-                        status=AttemptStatus.FAILED,
-                        lease_owner=None,
-                        lease_expires_at=None,
-                        error_message=execution.error_message,
-                        failure_type=recovery_failure_type,
-                        retry_strategy=retry_strategy,
-                        runtime_session_cleanup_status=execution.runtime_session_cleanup_status,
-                        finished_at=now,
-                    )
-                )
-                await session.execute(
-                    update(ExecutionStepORM)
-                    .where(
-                        ExecutionStepORM.execution_id == execution.id,
-                        ExecutionStepORM.status == StepStatus.RUNNING,
-                    )
-                    .values(
-                        status=StepStatus.FAILED,
-                        error_message=execution.error_message,
-                        finished_at=now,
-                        updated_at=now,
-                    )
-                )
-                await session.execute(
-                    update(ExecutionStepAttemptORM)
-                    .where(
-                        ExecutionStepAttemptORM.execution_id == execution.id,
-                        ExecutionStepAttemptORM.status == StepStatus.RUNNING,
-                    )
-                    .values(
-                        status=StepStatus.FAILED,
-                        error_message=execution.error_message,
-                        finished_at=now,
-                    )
-                )
-                for step_id, step_attempt_id in running_step_attempts:
-                    await add_step_history_completed_event(
-                        session,
-                        execution.id,
-                        step_id,
-                        step_attempt_id,
-                        StepStatus.FAILED,
-                        error_message=(
-                            execution.error_message
-                            or "Worker lease expired during Step execution."
-                        ),
-                        retryable=(
-                            retry_strategy != RetryStrategy.NOT_RETRYABLE
-                        ),
-                    )
-                await session.execute(
-                    update(ExecutionStepORM)
-                    .where(
-                        ExecutionStepORM.execution_id == execution.id,
-                        ExecutionStepORM.status == StepStatus.PENDING,
-                    )
-                    .values(
-                        status=StepStatus.SKIPPED,
-                        finished_at=now,
-                        updated_at=now,
-                    )
-                )
-                if execution.active_operation_id is not None:
-                    operation = await session.scalar(
-                        select(ExecutionOperationORM)
-                        .where(
-                            ExecutionOperationORM.id
-                            == execution.active_operation_id,
-                            ExecutionOperationORM.status.in_(
-                                [
-                                    OperationStatus.QUEUED,
-                                    OperationStatus.RUNNING,
-                                ]
-                            ),
-                        )
-                        .with_for_update()
-                    )
-                    if operation is not None:
-                        operation.status = OperationStatus.FAILED
-                        if attempt is not None:
-                            operation.execution_attempt_id = attempt.id
-                        operation.error_message = execution.error_message
-                        operation.finished_at = now
-                        operation.updated_at = now
-                        await add_operation_completed_event(
-                            session, execution.id, operation.id
-                        )
-                await add_execution_completed_event(session, execution.id)
                 if execution.runtime_session_id is not None:
                     cleanup_targets.append(
                         RuntimeObservation.capture(execution)
@@ -329,6 +138,96 @@ class LeaseRecoveryProcessor:
             execution_count=recovered_count,
             cleanup_targets=tuple(cleanup_targets),
         )
+
+    async def _fail_expired(
+        self, session: AsyncSession, execution: ExecutionORM, now: datetime
+    ) -> bool:
+        """Fail one abandoned Execution and everything it had running.
+
+        True when its notebook was marked stale.
+        """
+        # Read before the Step Attempts are failed below.
+        running_step_attempts = list(
+            await session.execute(
+                select(
+                    ExecutionStepAttemptORM.execution_step_id,
+                    ExecutionStepAttemptORM.execution_attempt_id,
+                ).where(
+                    ExecutionStepAttemptORM.execution_id == execution.id,
+                    ExecutionStepAttemptORM.status == StepStatus.RUNNING,
+                )
+            )
+        )
+        failure_type = _recovery_failure_type(execution)
+        retry_strategy = (
+            RetryStrategy.NOT_RETRYABLE
+            if execution.operation_mode == OperationMode.MULTI
+            else RetryStrategy.FROM_START
+        )
+        attempt = await session.scalar(
+            select(ExecutionAttemptORM)
+            .where(
+                ExecutionAttemptORM.execution_id == execution.id,
+                ExecutionAttemptORM.status == AttemptStatus.RUNNING,
+            )
+            .with_for_update()
+        )
+        require_execution_transition(execution.status, ExecutionStatus.FAILED)
+        execution.status = ExecutionStatus.FAILED
+        execution.error_message = (
+            "Worker lease expired while Runtime abort was pending; "
+            "the abandoned session requires cleanup."
+            if failure_type in _ABORT_FAILURE_TYPES
+            else "Worker lease expired; execution requires retry."
+        )
+        execution.failure_type = failure_type
+        execution.finished_at = now
+        execution.updated_at = now
+        execution.lease_owner = None
+        execution.lease_expires_at = None
+        execution.heartbeat_at = None
+        execution.fencing_token += 1
+        execution.retry_strategy = retry_strategy
+        execution.retry_from_sequence = (
+            0 if retry_strategy == RetryStrategy.FROM_START else None
+        )
+        execution.retained_runtime_session_until = None
+        execution.recovery_count += 1
+        execution.runtime_session_cleanup_status = (
+            RuntimeSessionCleanupStatus.PENDING
+            if execution.runtime_session_id is not None
+            else RuntimeSessionCleanupStatus.NOT_REQUIRED
+        )
+        execution.version += 1
+        notebook_stale = _invalidate_notebook(session, execution, attempt, now)
+        await session.execute(
+            update(ExecutionAttemptORM)
+            .where(
+                ExecutionAttemptORM.execution_id == execution.id,
+                ExecutionAttemptORM.status == AttemptStatus.RUNNING,
+            )
+            .values(
+                status=AttemptStatus.FAILED,
+                lease_owner=None,
+                lease_expires_at=None,
+                error_message=execution.error_message,
+                failure_type=failure_type,
+                retry_strategy=retry_strategy,
+                runtime_session_cleanup_status=execution.runtime_session_cleanup_status,
+                finished_at=now,
+            )
+        )
+        await _fail_running_steps(
+            session,
+            execution,
+            running_step_attempts,
+            retryable=retry_strategy != RetryStrategy.NOT_RETRYABLE,
+            now=now,
+        )
+        await skip_pending_steps(session, execution.id, now)
+        await _fail_operation_of_attempt(session, execution, attempt, now)
+        await add_execution_completed_event(session, execution.id)
+        return notebook_stale
 
     @staticmethod
     async def _hand_over(
@@ -382,3 +281,145 @@ class LeaseRecoveryProcessor:
     ) -> None:
         for observation in cleanup_targets:
             await self._session_recovery.cleanup(observation)
+
+
+_ABORT_FAILURE_TYPES = frozenset(
+    {FailureType.STEP_TIMEOUT, FailureType.OPERATION_TIMEOUT}
+)
+
+
+def _recovery_failure_type(execution: ExecutionORM) -> FailureType:
+    """Keep a pending timeout abort's reason; otherwise the lease expired."""
+    if (
+        execution.runtime_abort_status == RuntimeAbortStatus.PENDING
+        and execution.failure_type in _ABORT_FAILURE_TYPES
+    ):
+        return execution.failure_type
+    return FailureType.LEASE_EXPIRED
+
+
+def _invalidate_notebook(
+    session: AsyncSession,
+    execution: ExecutionORM,
+    attempt: ExecutionAttemptORM | None,
+    now: datetime,
+) -> bool:
+    """Mark the notebook stale; True if it was not already.
+
+    A dead/frozen Worker cannot run its interruption handler. A previous
+    successful projection says nothing about the latest Step or an
+    interrupted projection. Invalidate it in the same fenced transaction as
+    the failed state/events. Never scan private partial files or rewrite
+    the notebook.
+    """
+    if (
+        execution.notebook_path is None
+        or execution.notebook_projection_status == "FAILED"
+    ):
+        return False
+    error = NotebookProjectionInterruptedError("Worker lease expiry")
+    execution.notebook_projection_status = "FAILED"
+    execution.notebook_projection_error = str(error)
+    execution.notebook_projected_at = None
+    session.add(
+        ExecutionDiagnosticORM(
+            execution_id=execution.id,
+            attempt_id=attempt.id if attempt else None,
+            operation_id=execution.active_operation_id,
+            fencing_token=execution.fencing_token,
+            detail=asdict(
+                diagnostic_for(
+                    error,
+                    phase="NOTEBOOK_LEASE_EXPIRED",
+                    category=DiagnosticCategory.NOTEBOOK,
+                )
+            ),
+            occurred_at=now,
+            created_at=now,
+            updated_at=now,
+            created_by_client=execution.updated_by_client,
+            created_by=execution.updated_by,
+            updated_by_client=execution.updated_by_client,
+            updated_by=execution.updated_by,
+        )
+    )
+    return True
+
+
+async def _fail_running_steps(
+    session: AsyncSession,
+    execution: ExecutionORM,
+    running_step_attempts: list[Row[tuple[UUID, UUID]]],
+    *,
+    retryable: bool,
+    now: datetime,
+) -> None:
+    """Fail the Steps the Worker was running and publish their events."""
+    await session.execute(
+        update(ExecutionStepORM)
+        .where(
+            ExecutionStepORM.execution_id == execution.id,
+            ExecutionStepORM.status == StepStatus.RUNNING,
+        )
+        .values(
+            status=StepStatus.FAILED,
+            error_message=execution.error_message,
+            finished_at=now,
+            updated_at=now,
+        )
+    )
+    await session.execute(
+        update(ExecutionStepAttemptORM)
+        .where(
+            ExecutionStepAttemptORM.execution_id == execution.id,
+            ExecutionStepAttemptORM.status == StepStatus.RUNNING,
+        )
+        .values(
+            status=StepStatus.FAILED,
+            error_message=execution.error_message,
+            finished_at=now,
+        )
+    )
+    for step_id, step_attempt_id in running_step_attempts:
+        await add_step_history_completed_event(
+            session,
+            execution.id,
+            step_id,
+            step_attempt_id,
+            StepStatus.FAILED,
+            error_message=(
+                execution.error_message
+                or "Worker lease expired during Step execution."
+            ),
+            retryable=retryable,
+        )
+
+
+async def _fail_operation_of_attempt(
+    session: AsyncSession,
+    execution: ExecutionORM,
+    attempt: ExecutionAttemptORM | None,
+    now: datetime,
+) -> None:
+    """Fail the active Operation, tied to the Attempt that was running it."""
+    if execution.active_operation_id is None:
+        return
+    operation = await session.scalar(
+        select(ExecutionOperationORM)
+        .where(
+            ExecutionOperationORM.id == execution.active_operation_id,
+            ExecutionOperationORM.status.in_(
+                [OperationStatus.QUEUED, OperationStatus.RUNNING]
+            ),
+        )
+        .with_for_update()
+    )
+    if operation is None:
+        return
+    operation.status = OperationStatus.FAILED
+    if attempt is not None:
+        operation.execution_attempt_id = attempt.id
+    operation.error_message = execution.error_message
+    operation.finished_at = now
+    operation.updated_at = now
+    await add_operation_completed_event(session, execution.id, operation.id)

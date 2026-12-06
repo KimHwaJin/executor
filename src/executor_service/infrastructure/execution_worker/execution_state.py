@@ -1,14 +1,20 @@
 """Shared durable state transitions used by Worker processors."""
 
 from datetime import datetime
+from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from executor_service.domain.enums import FailureType, OperationStatus
+from executor_service.domain.enums import (
+    FailureType,
+    OperationStatus,
+    StepStatus,
+)
 from executor_service.infrastructure.db.models import (
     ExecutionOperationORM,
     ExecutionORM,
+    ExecutionStepORM,
 )
 from executor_service.infrastructure.execution_worker.event_writer import (
     add_operation_completed_event,
@@ -44,3 +50,17 @@ async def fail_active_operation_without_attempt(
     operation.finished_at = now
     operation.updated_at = now
     await add_operation_completed_event(session, execution.id, operation.id)
+
+
+async def skip_pending_steps(
+    session: AsyncSession, execution_id: UUID, now: datetime
+) -> None:
+    """Mark every Step that never started as SKIPPED. No event is written."""
+    await session.execute(
+        update(ExecutionStepORM)
+        .where(
+            ExecutionStepORM.execution_id == execution_id,
+            ExecutionStepORM.status == StepStatus.PENDING,
+        )
+        .values(status=StepStatus.SKIPPED, finished_at=now, updated_at=now)
+    )

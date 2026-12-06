@@ -61,6 +61,9 @@ from executor_service.infrastructure.execution_worker.handover import (
     snapshot_from_json,
     snapshot_to_json,
 )
+from executor_service.infrastructure.execution_worker.lease_heartbeat import (
+    cancelled_by_lost_lease,
+)
 from executor_service.infrastructure.execution_worker.types import (
     StoredRuntimeExecutionError,
     StoredRuntimeExecutionTimeoutError,
@@ -544,7 +547,7 @@ class ExecutionStepExecutor:
                 scope, timeout_seconds, stored
             ) from exc
         except asyncio.CancelledError as exc:
-            if self._shutting_down:
+            if self._shutting_down or cancelled_by_lost_lease(exc):
                 # The kernel keeps running. The next Worker replays the
                 # journal into its own fence and owns the Step's evidence.
                 raise

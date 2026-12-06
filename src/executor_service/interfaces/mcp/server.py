@@ -2,6 +2,8 @@
 
 import json
 import logging
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from typing import Annotated
 from uuid import UUID
 
@@ -126,6 +128,16 @@ def _public_tool_error(exc: Exception) -> ToolError:
     )
 
 
+@dataclass(frozen=True)
+class _ToolServices:
+    """What every Tool group needs: the core services and the owner check."""
+
+    execution_service: ExecutionService
+    execution_queries: ExecutionQueryService
+    execution_spec_resolver: ExecutionSpecResolver | None
+    authorize: Callable[..., Awaitable[ExecutionDetailView]]
+
+
 def build_mcp_server(
     execution_service: ExecutionService,
     execution_queries: ExecutionQueryService,
@@ -137,6 +149,11 @@ def build_mcp_server(
     materialized_artifacts: MaterializedArtifactService | None = None,
     runtime_kernels: RuntimeKernels | None = None,
 ) -> MCPServer:
+    """Create the MCP server and register every Tool the given services allow.
+
+    Optional services leave their Tools out, so a deployment lists only what
+    it can serve.
+    """
     server = MCPServer(
         name="executor-service",
         version="0.1.0",
@@ -152,6 +169,38 @@ def build_mcp_server(
         return await authorize_execution(
             execution_queries, current_caller(), execution_id, write=write
         )
+
+    services = _ToolServices(
+        execution_service=execution_service,
+        execution_queries=execution_queries,
+        execution_spec_resolver=execution_spec_resolver,
+        authorize=authorize,
+    )
+    # Registration order is the order clients list the Tools in.
+    _register_execution_commands(server, services)
+    if notebook_queries is not None:
+        _register_notebook_tools(server, services, notebook_queries)
+    if materialized_artifacts is not None:
+        _register_artifact_creation(server, services, materialized_artifacts)
+    if execution_results is not None:
+        _register_result_tools(server, services, execution_results)
+    _register_history_tools(server, services)
+    if runtime_kernels is not None:
+        _register_kernel_tools(server, services, runtime_kernels)
+    if runtime_manager is not None:
+        _register_runtime_target_tools(server, services, runtime_manager)
+    return server
+
+
+def _register_execution_commands(
+    server: MCPServer,
+    services: _ToolServices,
+) -> None:
+    """Submit, read, cancel, retry, extend and finalize an Execution."""
+    execution_service = services.execution_service
+    execution_queries = services.execution_queries
+    execution_spec_resolver = services.execution_spec_resolver
+    authorize = services.authorize
 
     @server.tool(
         description=(
@@ -324,114 +373,143 @@ def build_mcp_server(
             raise _public_tool_error(exc) from exc
         return ExecutionCommandResponse.from_domain(execution)
 
-    if notebook_queries is not None:
 
-        @server.tool(
-            description=(
-                "Read the Runtime-owned Execution notebook. SUMMARY returns source previews and "
-                "output summaries. FULL returns complete source and outputs for the requested "
-                "page. start_index and limit provide bounded index pagination."
+def _register_notebook_tools(
+    server: MCPServer,
+    services: _ToolServices,
+    notebook_queries: ExecutionNotebookQueryService,
+) -> None:
+    """Read the Runtime-owned Execution notebook."""
+    authorize = services.authorize
+
+    @server.tool(
+        description=(
+            "Read the Runtime-owned Execution notebook. SUMMARY returns source previews and "
+            "output summaries. FULL returns complete source and outputs for the requested "
+            "page. start_index and limit provide bounded index pagination."
+        )
+    )
+    async def execution_notebook_read(
+        execution_id: UUID,
+        view: NotebookResponseFormat = "SUMMARY",
+        start_index: Annotated[int, Field(ge=0)] = 0,
+        limit: Annotated[int, Field(ge=1, le=200)] = 20,
+    ) -> ExecutionNotebookResponse:
+        try:
+            await authorize(execution_id)
+            notebook = await notebook_queries.read_notebook(
+                execution_id,
+                view=view,
+                start_index=start_index,
+                limit=limit,
             )
+        except Exception as exc:
+            raise _public_tool_error(exc) from exc
+        return ExecutionNotebookResponse.from_view(notebook)
+
+    @server.tool(
+        description=(
+            "Read one Runtime-owned Notebook cell with complete source and all current "
+            "outputs."
+        ),
+        structured_output=False,
+    )
+    async def execution_notebook_cell_read(
+        execution_id: UUID,
+        cell_index: Annotated[int, Field(ge=0)],
+    ) -> list[TextContent | ImageContent]:
+        try:
+            await authorize(execution_id)
+            view = await notebook_queries.read_cell(execution_id, cell_index)
+        except Exception as exc:
+            raise _public_tool_error(exc) from exc
+        return _notebook_cell_content(view)
+
+
+def _register_artifact_creation(
+    server: MCPServer,
+    services: _ToolServices,
+    materialized_artifacts: MaterializedArtifactService,
+) -> None:
+    """Write Agent-authored text as an Execution Artifact."""
+    execution_queries = services.execution_queries
+    authorize = services.authorize
+
+    @server.tool(
+        description=(
+            "Materialize Agent-authored UTF-8 text from INLINE content or an Executor "
+            "input-PV PATH as a Runtime-owned Execution Artifact. DATASET and MODEL "
+            "are Runtime/Manifest-produced and are not accepted by this command. "
+            "REPORT files are written below reports/ and may also be appended to "
+            "the notebook."
         )
-        async def execution_notebook_read(
-            execution_id: UUID,
-            view: NotebookResponseFormat = "SUMMARY",
-            start_index: Annotated[int, Field(ge=0)] = 0,
-            limit: Annotated[int, Field(ge=1, le=200)] = 20,
-        ) -> ExecutionNotebookResponse:
-            try:
-                await authorize(execution_id)
-                notebook = await notebook_queries.read_notebook(
-                    execution_id,
-                    view=view,
-                    start_index=start_index,
-                    limit=limit,
-                )
-            except Exception as exc:
-                raise _public_tool_error(exc) from exc
-            return ExecutionNotebookResponse.from_view(notebook)
-
-        @server.tool(
-            description=(
-                "Read one Runtime-owned Notebook cell with complete source and all current "
-                "outputs."
-            ),
-            structured_output=False,
-        )
-        async def execution_notebook_cell_read(
-            execution_id: UUID,
-            cell_index: Annotated[int, Field(ge=0)],
-        ) -> list[TextContent | ImageContent]:
-            try:
-                await authorize(execution_id)
-                view = await notebook_queries.read_cell(
-                    execution_id, cell_index
-                )
-            except Exception as exc:
-                raise _public_tool_error(exc) from exc
-            return _notebook_cell_content(view)
-
-    if materialized_artifacts is not None:
-
-        @server.tool(
-            description=(
-                "Materialize Agent-authored UTF-8 text from INLINE content or an Executor "
-                "input-PV PATH as a Runtime-owned Execution Artifact. DATASET and MODEL "
-                "are Runtime/Manifest-produced and are not accepted by this command. "
-                "REPORT files are written below reports/ and may also be appended to "
-                "the notebook."
+    )
+    async def execution_artifact_create(
+        request: ExecutionArtifactMaterializeToolRequest,
+    ) -> ExecutionArtifactResponse:
+        try:
+            await authorize(request.execution_id, write=True)
+            artifact_id = await materialized_artifacts.materialize(
+                request.to_command(request.execution_id, current_caller())
             )
+            view = await execution_queries.artifact(artifact_id)
+        except Exception as exc:
+            raise _public_tool_error(exc) from exc
+        return ExecutionArtifactResponse.from_view(view)
+
+
+def _register_result_tools(
+    server: MCPServer,
+    services: _ToolServices,
+    execution_results: ExecutionResultQueryService,
+) -> None:
+    """Read consolidated results after an Executor event."""
+    authorize = services.authorize
+
+    @server.tool(
+        description=(
+            "Get the compact authoritative Execution result after an Executor event "
+            "signals availability. Includes current Operation and Step result "
+            "references, Attempt summaries, and Artifact summaries."
         )
-        async def execution_artifact_create(
-            request: ExecutionArtifactMaterializeToolRequest,
-        ) -> ExecutionArtifactResponse:
-            try:
-                await authorize(request.execution_id, write=True)
-                artifact_id = await materialized_artifacts.materialize(
-                    request.to_command(request.execution_id, current_caller())
-                )
-                view = await execution_queries.artifact(artifact_id)
-            except Exception as exc:
-                raise _public_tool_error(exc) from exc
-            return ExecutionArtifactResponse.from_view(view)
+    )
+    async def execution_result_get(
+        execution_id: UUID,
+    ) -> ExecutionResultResponse:
+        try:
+            await authorize(execution_id)
+            bundle = await execution_results.execution(execution_id)
+        except Exception as exc:
+            raise _public_tool_error(exc) from exc
+        return ExecutionResultResponse.from_bundle(bundle)
 
-    if execution_results is not None:
-
-        @server.tool(
-            description=(
-                "Get the compact authoritative Execution result after an Executor event "
-                "signals availability. Includes current Operation and Step result "
-                "references, Attempt summaries, and Artifact summaries."
+    @server.tool(
+        description=(
+            "Get one Operation together with all current Step results after an "
+            "operation result event is received."
+        )
+    )
+    async def execution_operation_result_get(
+        execution_id: UUID,
+        operation_id: UUID,
+    ) -> ExecutionOperationResultResponse:
+        try:
+            await authorize(execution_id)
+            bundle = await execution_results.operation(
+                execution_id, operation_id
             )
-        )
-        async def execution_result_get(
-            execution_id: UUID,
-        ) -> ExecutionResultResponse:
-            try:
-                await authorize(execution_id)
-                bundle = await execution_results.execution(execution_id)
-            except Exception as exc:
-                raise _public_tool_error(exc) from exc
-            return ExecutionResultResponse.from_bundle(bundle)
+        except Exception as exc:
+            raise _public_tool_error(exc) from exc
+        return ExecutionOperationResultResponse.from_bundle(bundle)
 
-        @server.tool(
-            description=(
-                "Get one Operation together with all current Step results after an "
-                "operation result event is received."
-            )
-        )
-        async def execution_operation_result_get(
-            execution_id: UUID,
-            operation_id: UUID,
-        ) -> ExecutionOperationResultResponse:
-            try:
-                await authorize(execution_id)
-                bundle = await execution_results.operation(
-                    execution_id, operation_id
-                )
-            except Exception as exc:
-                raise _public_tool_error(exc) from exc
-            return ExecutionOperationResultResponse.from_bundle(bundle)
+
+def _register_history_tools(
+    server: MCPServer,
+    services: _ToolServices,
+) -> None:
+    """List and get Executions, Steps, Operations, Attempts, events and Artifacts."""
+    execution_queries = services.execution_queries
+    authorize = services.authorize
 
     @server.tool(
         description=(
@@ -658,205 +736,214 @@ def build_mcp_server(
             raise _public_tool_error(exc) from exc
         return ExecutionArtifactResponse.from_view(view)
 
-    if runtime_kernels is not None:
 
-        @server.tool(
-            description=(
-                "Get the Jupyter kernel an Execution runs on, its memory and "
-                "CPU read from the Runtime Target now, and the peak memory "
-                "and CPU time recorded for its finished Step attempts."
-            )
+def _register_kernel_tools(
+    server: MCPServer,
+    services: _ToolServices,
+    runtime_kernels: RuntimeKernels,
+) -> None:
+    """Show and delete the kernels running on Runtime Targets."""
+    authorize = services.authorize
+
+    @server.tool(
+        description=(
+            "Get the Jupyter kernel an Execution runs on, its memory and "
+            "CPU read from the Runtime Target now, and the peak memory "
+            "and CPU time recorded for its finished Step attempts."
         )
-        async def execution_kernel_usage(
-            execution_id: UUID,
-        ) -> ExecutionKernelUsageResponse:
-            try:
-                view = await runtime_kernels.execution_usage(
-                    await authorize(execution_id)
+    )
+    async def execution_kernel_usage(
+        execution_id: UUID,
+    ) -> ExecutionKernelUsageResponse:
+        try:
+            view = await runtime_kernels.execution_usage(
+                await authorize(execution_id)
+            )
+        except Exception as exc:
+            raise _public_tool_error(exc) from exc
+        return ExecutionKernelUsageResponse.from_view(view)
+
+    @server.tool(
+        description=(
+            "List a Runtime Target's running kernels with their memory "
+            "and CPU now and the Execution holding each; a kernel no "
+            "Execution holds was left behind."
+        )
+    )
+    async def runtime_target_kernels(
+        target_id: UUID,
+    ) -> RuntimeTargetKernelsResponse:
+        try:
+            require_admin(current_caller())
+            view = await runtime_kernels.target_kernels(target_id)
+        except Exception as exc:
+            raise _public_tool_error(exc) from exc
+        return RuntimeTargetKernelsResponse.from_view(view)
+
+    @server.tool(
+        description=(
+            "Delete a kernel no Execution holds from a Runtime Target. "
+            "A kernel an Execution holds is refused: cancel that "
+            "Execution instead. A kernel active in the last 15 minutes "
+            "is refused too, since a Worker may be recording it. "
+            "A kernel already gone returns deleted false."
+        )
+    )
+    async def runtime_target_kernel_delete(
+        target_id: UUID,
+        kernel_id: KernelId,
+    ) -> dict[str, bool]:
+        try:
+            require_admin(current_caller())
+            deleted = await runtime_kernels.delete_unheld_kernel(
+                target_id, kernel_id
+            )
+        except Exception as exc:
+            raise _public_tool_error(exc) from exc
+        return {"deleted": deleted}
+
+
+def _register_runtime_target_tools(
+    server: MCPServer,
+    services: _ToolServices,
+    runtime_manager: RuntimeTargetManager,
+) -> None:
+    """Register and manage Runtime Targets."""
+
+    @server.tool(
+        description=(
+            "Register or update a Runtime Target. The credential is encrypted at rest and "
+            "never returned. The target is probed immediately and becomes schedulable only "
+            "healthy."
+        )
+    )
+    async def runtime_target_upsert(
+        request: RuntimeTargetUpsertRequest,
+    ) -> RuntimeTargetResponse:
+        try:
+            require_admin(current_caller())
+            view = await runtime_manager.upsert(
+                UpsertRuntimeTargetCommand(
+                    idempotency_key=request.idempotency_key,
+                    name=request.name,
+                    runtime_type=request.runtime_type,
+                    connection_config=request.connection_config,
+                    credential=(
+                        request.credential.get_secret_value()
+                        if request.credential
+                        else None
+                    ),
+                    pool=request.pool,
+                    actor_client=current_caller().client,
+                    actor_id=require_user(current_caller()),
+                    max_concurrent_executions=request.max_concurrent_executions,
                 )
-            except Exception as exc:
-                raise _public_tool_error(exc) from exc
-            return ExecutionKernelUsageResponse.from_view(view)
-
-        @server.tool(
-            description=(
-                "List a Runtime Target's running kernels with their memory "
-                "and CPU now and the Execution holding each; a kernel no "
-                "Execution holds was left behind."
             )
-        )
-        async def runtime_target_kernels(
-            target_id: UUID,
-        ) -> RuntimeTargetKernelsResponse:
-            try:
-                require_admin(current_caller())
-                view = await runtime_kernels.target_kernels(target_id)
-            except Exception as exc:
-                raise _public_tool_error(exc) from exc
-            return RuntimeTargetKernelsResponse.from_view(view)
+        except Exception as exc:
+            raise _public_tool_error(exc) from exc
+        return RuntimeTargetResponse.from_view(view)
 
-        @server.tool(
-            description=(
-                "Delete a kernel no Execution holds from a Runtime Target. "
-                "A kernel an Execution holds is refused: cancel that "
-                "Execution instead. A kernel active in the last 15 minutes "
-                "is refused too, since a Worker may be recording it. "
-                "A kernel already gone returns deleted false."
+    @server.tool(
+        description="List registered Runtime Targets and current capacity state."
+    )
+    async def runtime_target_list(
+        pool: RuntimePool | None = None,
+        runtime_type: RuntimeType | None = None,
+        status: RuntimeTargetStatus | None = None,
+        enabled: bool | None = None,
+        cursor: str | None = None,
+        limit: StandardLimit = 100,
+    ) -> RuntimeTargetPageResponse:
+        try:
+            require_admin(current_caller())
+            page = await runtime_manager.list(
+                pool,
+                runtime_type=runtime_type,
+                status=status,
+                enabled=enabled,
+                cursor=cursor,
+                limit=limit,
             )
+        except Exception as exc:
+            raise _public_tool_error(exc) from exc
+        return RuntimeTargetPageResponse.from_page(page)
+
+    @server.tool(
+        description="Get one registered Runtime Target without exposing its credential."
+    )
+    async def runtime_target_get(target_id: UUID) -> RuntimeTargetResponse:
+        try:
+            require_admin(current_caller())
+            view = await runtime_manager.get(target_id)
+        except Exception as exc:
+            raise _public_tool_error(exc) from exc
+        return RuntimeTargetResponse.from_view(view)
+
+    @server.tool(
+        description=(
+            "Probe a Runtime Target now and persist its health and supported profiles."
         )
-        async def runtime_target_kernel_delete(
-            target_id: UUID,
-            kernel_id: KernelId,
-        ) -> dict[str, bool]:
-            try:
-                require_admin(current_caller())
-                deleted = await runtime_kernels.delete_unheld_kernel(
-                    target_id, kernel_id
-                )
-            except Exception as exc:
-                raise _public_tool_error(exc) from exc
-            return {"deleted": deleted}
-
-    if runtime_manager is not None:
-
-        @server.tool(
-            description=(
-                "Register or update a Runtime Target. The credential is encrypted at rest and "
-                "never returned. The target is probed immediately and becomes schedulable only "
-                "healthy."
+    )
+    async def runtime_target_probe(
+        request: RuntimeTargetProbeRequest,
+    ) -> RuntimeTargetResponse:
+        try:
+            require_admin(current_caller())
+            view = await runtime_manager.probe(
+                request.target_id,
+                actor_client=current_caller().client,
+                actor_id=require_user(current_caller()),
             )
-        )
-        async def runtime_target_upsert(
-            request: RuntimeTargetUpsertRequest,
-        ) -> RuntimeTargetResponse:
-            try:
-                require_admin(current_caller())
-                view = await runtime_manager.upsert(
-                    UpsertRuntimeTargetCommand(
-                        idempotency_key=request.idempotency_key,
-                        name=request.name,
-                        runtime_type=request.runtime_type,
-                        connection_config=request.connection_config,
-                        credential=(
-                            request.credential.get_secret_value()
-                            if request.credential
-                            else None
-                        ),
-                        pool=request.pool,
-                        actor_client=current_caller().client,
-                        actor_id=require_user(current_caller()),
-                        max_concurrent_executions=request.max_concurrent_executions,
-                    )
-                )
-            except Exception as exc:
-                raise _public_tool_error(exc) from exc
-            return RuntimeTargetResponse.from_view(view)
+        except Exception as exc:
+            raise _public_tool_error(exc) from exc
+        return RuntimeTargetResponse.from_view(view)
 
-        @server.tool(
-            description="List registered Runtime Targets and current capacity state."
+    @server.tool(
+        description=(
+            "Disable a Runtime Target. It remains queryable, is marked "
+            "OFFLINE, and excluded from new scheduling."
         )
-        async def runtime_target_list(
-            pool: RuntimePool | None = None,
-            runtime_type: RuntimeType | None = None,
-            status: RuntimeTargetStatus | None = None,
-            enabled: bool | None = None,
-            cursor: str | None = None,
-            limit: StandardLimit = 100,
-        ) -> RuntimeTargetPageResponse:
-            try:
-                require_admin(current_caller())
-                page = await runtime_manager.list(
-                    pool,
-                    runtime_type=runtime_type,
-                    status=status,
-                    enabled=enabled,
-                    cursor=cursor,
-                    limit=limit,
-                )
-            except Exception as exc:
-                raise _public_tool_error(exc) from exc
-            return RuntimeTargetPageResponse.from_page(page)
-
-        @server.tool(
-            description="Get one registered Runtime Target without exposing its credential."
-        )
-        async def runtime_target_get(target_id: UUID) -> RuntimeTargetResponse:
-            try:
-                require_admin(current_caller())
-                view = await runtime_manager.get(target_id)
-            except Exception as exc:
-                raise _public_tool_error(exc) from exc
-            return RuntimeTargetResponse.from_view(view)
-
-        @server.tool(
-            description=(
-                "Probe a Runtime Target now and persist its health and supported profiles."
-            )
-        )
-        async def runtime_target_probe(
-            request: RuntimeTargetProbeRequest,
-        ) -> RuntimeTargetResponse:
-            try:
-                require_admin(current_caller())
-                view = await runtime_manager.probe(
-                    request.target_id,
+    )
+    async def runtime_target_disable(
+        request: RuntimeTargetDisableRequest,
+    ) -> RuntimeTargetResponse:
+        try:
+            require_admin(current_caller())
+            view = await runtime_manager.disable(
+                DisableRuntimeTargetCommand(
+                    idempotency_key=request.idempotency_key,
+                    target_id=request.target_id,
                     actor_client=current_caller().client,
                     actor_id=require_user(current_caller()),
                 )
-            except Exception as exc:
-                raise _public_tool_error(exc) from exc
-            return RuntimeTargetResponse.from_view(view)
-
-        @server.tool(
-            description=(
-                "Disable a Runtime Target. It remains queryable, is marked "
-                "OFFLINE, and excluded from new scheduling."
             )
-        )
-        async def runtime_target_disable(
-            request: RuntimeTargetDisableRequest,
-        ) -> RuntimeTargetResponse:
-            try:
-                require_admin(current_caller())
-                view = await runtime_manager.disable(
-                    DisableRuntimeTargetCommand(
-                        idempotency_key=request.idempotency_key,
-                        target_id=request.target_id,
-                        actor_client=current_caller().client,
-                        actor_id=require_user(current_caller()),
-                    )
-                )
-            except Exception as exc:
-                raise _public_tool_error(exc) from exc
-            return RuntimeTargetResponse.from_view(view)
+        except Exception as exc:
+            raise _public_tool_error(exc) from exc
+        return RuntimeTargetResponse.from_view(view)
 
-        @server.tool(
-            description=(
-                "Set a target to DRAINING to stop new scheduling while current work finishes, "
-                "or probe and return it to ACTIVE."
+    @server.tool(
+        description=(
+            "Set a target to DRAINING to stop new scheduling while current work finishes, "
+            "or probe and return it to ACTIVE."
+        )
+    )
+    async def runtime_target_set_state(
+        request: RuntimeTargetSetStateRequest,
+    ) -> RuntimeTargetResponse:
+        try:
+            require_admin(current_caller())
+            view = await runtime_manager.set_state(
+                SetRuntimeTargetStateCommand(
+                    idempotency_key=request.idempotency_key,
+                    target_id=request.target_id,
+                    desired_state=RuntimeTargetStatus(request.desired_state),
+                    actor_client=current_caller().client,
+                    actor_id=require_user(current_caller()),
+                )
             )
-        )
-        async def runtime_target_set_state(
-            request: RuntimeTargetSetStateRequest,
-        ) -> RuntimeTargetResponse:
-            try:
-                require_admin(current_caller())
-                view = await runtime_manager.set_state(
-                    SetRuntimeTargetStateCommand(
-                        idempotency_key=request.idempotency_key,
-                        target_id=request.target_id,
-                        desired_state=RuntimeTargetStatus(
-                            request.desired_state
-                        ),
-                        actor_client=current_caller().client,
-                        actor_id=require_user(current_caller()),
-                    )
-                )
-            except Exception as exc:
-                raise _public_tool_error(exc) from exc
-            return RuntimeTargetResponse.from_view(view)
-
-    return server
+        except Exception as exc:
+            raise _public_tool_error(exc) from exc
+        return RuntimeTargetResponse.from_view(view)
 
 
 def _notebook_cell_content(

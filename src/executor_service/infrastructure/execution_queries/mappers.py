@@ -57,6 +57,7 @@ EXECUTION_DETAIL_COLUMNS = (
     ExecutionORM.retry_count,
     ExecutionORM.retry_from_sequence,
     ExecutionORM.retained_runtime_session_until,
+    ExecutionORM.records_purged_at,
     ExecutionORM.recovery_count,
     ExecutionORM.runtime_session_cleanup_status,
     ExecutionORM.runtime_abort_status,
@@ -150,6 +151,7 @@ def execution_detail_view(
         updated_at=row.updated_at,
         started_at=row.started_at,
         finished_at=row.finished_at,
+        records_purged_at=row.records_purged_at,
     )
 
 

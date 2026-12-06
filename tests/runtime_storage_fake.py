@@ -148,3 +148,12 @@ class InMemoryRuntimeStorage:
 
     async def write_text(self, path: str, content: str) -> None:
         type(self).put_runtime_file(path, content.encode())
+
+    async def delete_files(self, paths: list[str]) -> None:
+        for path in paths:
+            type(self).files.pop(path, None)
+
+    async def delete_workspace(self, workspace_path: str) -> None:
+        for path in list(type(self).files):
+            if path.startswith(f"{workspace_path}/"):
+                del type(self).files[path]
