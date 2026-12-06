@@ -9,7 +9,6 @@ from executor_service.domain.enums import (
     ExecutionStatus,
     RetryStrategy,
     RuntimeSessionCleanupStatus,
-    StepStatus,
 )
 from executor_service.domain.models import utc_now
 from executor_service.domain.transitions import require_execution_transition
@@ -19,13 +18,13 @@ from executor_service.infrastructure.background_diagnostics import (
 from executor_service.infrastructure.db.models import (
     ExecutionAttemptORM,
     ExecutionORM,
-    ExecutionStepORM,
 )
 from executor_service.infrastructure.execution_worker.event_writer import (
     add_execution_completed_event,
 )
 from executor_service.infrastructure.execution_worker.execution_state import (
     fail_active_operation_without_attempt,
+    skip_pending_steps,
 )
 from executor_service.infrastructure.execution_worker.session_recovery import (
     RuntimeSessionRecovery,
@@ -122,18 +121,7 @@ class RetainedSessionCleaner:
                         "execution resumed."
                     )
                     execution.finished_at = now
-                    await session.execute(
-                        update(ExecutionStepORM)
-                        .where(
-                            ExecutionStepORM.execution_id == execution.id,
-                            ExecutionStepORM.status == StepStatus.PENDING,
-                        )
-                        .values(
-                            status=StepStatus.SKIPPED,
-                            finished_at=now,
-                            updated_at=now,
-                        )
-                    )
+                    await skip_pending_steps(session, execution.id, now)
                 # Commit the reservation before any remote delete. A concurrent
                 # retry/claim can no longer resume this expiring kernel.
                 execution.retry_strategy = RetryStrategy.NOT_RETRYABLE

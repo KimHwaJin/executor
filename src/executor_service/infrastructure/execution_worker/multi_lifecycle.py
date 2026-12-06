@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import and_, or_, select, update
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from executor_service.domain.diagnostics import DiagnosticCategory
@@ -19,7 +19,6 @@ from executor_service.domain.enums import (
     OperationStatus,
     RetryStrategy,
     RuntimeSessionCleanupStatus,
-    StepStatus,
 )
 from executor_service.domain.models import utc_now
 from executor_service.domain.runtime import RuntimeDriver
@@ -31,7 +30,6 @@ from executor_service.infrastructure.db.models import (
     ExecutionAttemptORM,
     ExecutionOperationORM,
     ExecutionORM,
-    ExecutionStepORM,
     RuntimeTargetORM,
 )
 from executor_service.infrastructure.execution_worker.cancellation import (
@@ -45,6 +43,7 @@ from executor_service.infrastructure.execution_worker.event_writer import (
 )
 from executor_service.infrastructure.execution_worker.execution_state import (
     fail_active_operation_without_attempt,
+    skip_pending_steps,
 )
 from executor_service.infrastructure.execution_worker.session_recovery import (
     RuntimeSessionRecovery,
@@ -289,18 +288,7 @@ class MultiLifecycleAuditor:
                 execution.retry_strategy = RetryStrategy.NOT_RETRYABLE
                 execution.retry_from_sequence = None
                 execution.version += 1
-                await session.execute(
-                    update(ExecutionStepORM)
-                    .where(
-                        ExecutionStepORM.execution_id == execution.id,
-                        ExecutionStepORM.status == StepStatus.PENDING,
-                    )
-                    .values(
-                        status=StepStatus.SKIPPED,
-                        finished_at=now,
-                        updated_at=now,
-                    )
-                )
+                await skip_pending_steps(session, execution.id, now)
                 await fail_active_operation_without_attempt(
                     session,
                     execution,

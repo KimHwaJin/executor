@@ -18,7 +18,6 @@ from executor_service.domain.enums import (
     RuntimeAbortStatus,
     RuntimeSessionCleanupStatus,
     RuntimeTargetStatus,
-    StepStatus,
 )
 from executor_service.domain.models import Execution, utc_now
 from executor_service.domain.transitions import require_execution_transition
@@ -40,6 +39,7 @@ from executor_service.infrastructure.execution_worker.event_writer import (
 )
 from executor_service.infrastructure.execution_worker.execution_state import (
     fail_active_operation_without_attempt,
+    skip_pending_steps,
 )
 from executor_service.infrastructure.execution_worker.handover import (
     StepHandover,
@@ -655,14 +655,7 @@ class ExecutionClaimer:
             RuntimeSessionCleanupStatus.FAILED
         )
         execution.version += 1
-        await session.execute(
-            update(ExecutionStepORM)
-            .where(
-                ExecutionStepORM.execution_id == execution.id,
-                ExecutionStepORM.status == StepStatus.PENDING,
-            )
-            .values(status=StepStatus.SKIPPED, finished_at=now, updated_at=now)
-        )
+        await skip_pending_steps(session, execution.id, now)
         await fail_active_operation_without_attempt(
             session,
             execution,
