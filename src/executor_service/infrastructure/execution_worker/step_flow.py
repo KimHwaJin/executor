@@ -10,7 +10,7 @@ from executor_service.domain.enums import (
     FailureType,
     RuntimeSessionCleanupStatus,
 )
-from executor_service.domain.models import ExecutionStep
+from executor_service.domain.models import Execution, ExecutionStep
 from executor_service.domain.results import (
     ExecutionSourceReference,
     StepResultDescriptor,
@@ -25,11 +25,15 @@ from executor_service.infrastructure.execution_leases import (
     ExecutionLease,
     ExecutionLeaseLostError,
 )
+from executor_service.infrastructure.execution_worker.claiming import (
+    ExecutionClaimer,
+)
 from executor_service.infrastructure.execution_worker.handover import (
     StepHandover,
     StepRun,
 )
 from executor_service.infrastructure.execution_worker.lease_heartbeat import (
+    ExecutionLeaseWatch,
     LeaseHeartbeatManager,
 )
 from executor_service.infrastructure.execution_worker.notebook_projector import (
@@ -52,6 +56,7 @@ from executor_service.infrastructure.execution_worker.types import (
     StoredRuntimeExecutionTimeoutError,
     StoredRuntimeOutputLimitExceededError,
 )
+from executor_service.infrastructure.runtime_user_ids import RuntimeUserIds
 from executor_service.infrastructure.workspace import ExecutionWorkspace
 from executor_service.settings import Settings
 
@@ -69,13 +74,74 @@ class StepFlow:
         notebook_projector: NotebookProjector,
         step_executor: ExecutionStepExecutor,
         finalizer: ExecutionRunFinalizer,
+        user_ids: RuntimeUserIds,
+        claimer: ExecutionClaimer,
     ) -> None:
         self._settings = settings
+        self._user_ids = user_ids
+        self._claimer = claimer
         self._artifacts = artifacts
         self._lease_heartbeat = lease_heartbeat
         self._notebook_projector = notebook_projector
         self._step_executor = step_executor
         self._finalizer = finalizer
+
+    async def prepare_workspace(
+        self,
+        driver: RuntimeDriver,
+        execution: Execution,
+        workspace: ExecutionWorkspace,
+        target_id: UUID,
+    ) -> None:
+        """Create the Execution's folder on the Target, owned by its user."""
+        owner_uid = await self._user_ids.resolve(
+            execution.tenant_id, execution.user_id
+        )
+        await run_runtime_operation(
+            "executor.runtime.workspace.prepare",
+            driver.prepare_workspace(
+                workspace.runtime_relative_path,
+                workspace.owner_path,
+                owner_uid,
+            ),
+            execution_id=execution.id,
+            target_id=target_id,
+        )
+
+    async def start_session(
+        self,
+        driver: RuntimeDriver,
+        execution: Execution,
+        workspace: ExecutionWorkspace,
+        target_id: UUID,
+    ) -> str:
+        """Start a new kernel and return its runtime session ID."""
+        return await run_runtime_operation(
+            "executor.runtime.session.start",
+            driver.start_session(
+                execution.runtime_profile,
+                workspace.runtime_relative_path,
+            ),
+            execution_id=execution.id,
+            target_id=target_id,
+        )
+
+    async def requeue_unstarted(
+        self, lease: ExecutionLease, target_id: UUID, error: Exception
+    ) -> bool:
+        """Give an Execution whose kernel never started back to the queue.
+
+        True when this job is done with it: requeued, or the lease is gone.
+        """
+        try:
+            return await self._claimer.requeue_unstarted(
+                lease,
+                target_id,
+                f"{type(error).__name__}: Runtime session start failed",
+            )
+        except ExecutionLeaseLostError:
+            self.log_lease_lost(lease)
+            return True
 
     async def start(
         self,
@@ -100,25 +166,43 @@ class StepFlow:
         source_reference: ExecutionSourceReference,
         handover: StepHandover | None,
         target_id: UUID,
+        workspace: ExecutionWorkspace,
+        heartbeat: ExecutionLeaseWatch,
     ) -> StepResultDescriptor:
-        return await run_runtime_operation(
-            "executor.runtime.code.execute",
-            self._step_executor.execute(
-                driver,
-                runtime_session_id,
-                code,
-                run=run,
-                result_identity=self._step_executor.result_identity(
-                    step, lease
+        """Run one cell and wait for its stored result."""
+        try:
+            return await run_runtime_operation(
+                "executor.runtime.code.execute",
+                self._step_executor.execute(
+                    driver,
+                    runtime_session_id,
+                    code,
+                    run=run,
+                    result_identity=self._step_executor.result_identity(
+                        step, lease
+                    ),
+                    lease=lease,
+                    source_reference=source_reference,
+                    handover=handover,
                 ),
-                lease=lease,
-                source_reference=source_reference,
-                handover=handover,
-            ),
-            execution_id=lease.execution_id,
-            target_id=target_id,
-            sequence=step.sequence,
-        )
+                execution_id=lease.execution_id,
+                target_id=target_id,
+                sequence=step.sequence,
+            )
+        except asyncio.CancelledError:
+            if not (self._step_executor.shutting_down or heartbeat.lost):
+                # Keep files the interrupted cell wrote before the
+                # cancellation path tears down the session. On shutdown the
+                # next Worker registers them instead.
+                await self.register_incomplete(
+                    driver,
+                    workspace,
+                    lease,
+                    step.sequence,
+                    run.artifact_baseline,
+                    allow_cancel_requested=True,
+                )
+            raise
 
     async def publish_success(
         self,
@@ -311,3 +395,14 @@ class StepFlow:
             lease.attempt_id,
             lease.fencing_token,
         )
+
+    def release_lost_lease(
+        self, lease: ExecutionLease, heartbeat: ExecutionLeaseWatch
+    ) -> bool:
+        """Leave a run whose lease another Worker took.
+
+        That Worker owns the Execution, its session and its outcome, so
+        this job touches neither. True when the job can end quietly.
+        """
+        self.log_lease_lost(lease)
+        return heartbeat.release()

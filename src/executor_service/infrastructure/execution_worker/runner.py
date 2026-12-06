@@ -78,6 +78,8 @@ class ExecutionRunner:
             notebook_projector,
             step_executor,
             self._finalizer,
+            user_ids,
+            claimer,
         )
         self._single = SingleExecutionRunner(
             result_store,
@@ -89,7 +91,6 @@ class ExecutionRunner:
             self._finalizer,
             driver_provider,
             steps,
-            user_ids,
         )
         self._multi = MultiExecutionRunner(
             result_store,
@@ -101,8 +102,6 @@ class ExecutionRunner:
             operation_state,
             driver_provider,
             steps,
-            user_ids,
-            claimer,
         )
 
     async def run(self, execution_id: UUID) -> None:
