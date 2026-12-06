@@ -56,9 +56,6 @@ from executor_service.infrastructure.execution_worker.claiming import (
 from executor_service.infrastructure.execution_worker.lease_heartbeat import (
     LeaseHeartbeatManager,
 )
-from executor_service.infrastructure.execution_worker.runtime_calls import (
-    RuntimeDriverProvider,
-)
 from executor_service.infrastructure.maintenance import (
     ExecutorMaintenanceService,
 )
@@ -69,6 +66,9 @@ from executor_service.infrastructure.result_storage import (
 from executor_service.infrastructure.runtime_adapters import (
     JupyterRuntimeAdapter,
     RuntimeAdapterRegistry,
+)
+from executor_service.infrastructure.runtime_drivers import (
+    RuntimeDriverProvider,
 )
 from executor_service.infrastructure.runtime_registry import (
     RuntimeTargetRegistry,

@@ -19,7 +19,7 @@ from executor_service.infrastructure.db.models import (
     ExecutionAttemptORM,
     RuntimeTargetORM,
 )
-from executor_service.infrastructure.execution_worker.runtime_calls import (
+from executor_service.infrastructure.runtime_drivers import (
     RuntimeDriverProvider,
 )
 

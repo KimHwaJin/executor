@@ -51,9 +51,6 @@ from executor_service.infrastructure.execution_worker.retained_session_cleanup i
 from executor_service.infrastructure.execution_worker.runner import (
     ExecutionRunner,
 )
-from executor_service.infrastructure.execution_worker.runtime_calls import (
-    RuntimeDriverProvider,
-)
 from executor_service.infrastructure.execution_worker.session_recovery import (
     RuntimeSessionRecovery,
 )
@@ -65,6 +62,9 @@ from executor_service.infrastructure.execution_worker.work_admission import (
 )
 from executor_service.infrastructure.maintenance_runs import (
     MaintenanceRunService,
+)
+from executor_service.infrastructure.runtime_drivers import (
+    RuntimeDriverProvider,
 )
 from executor_service.infrastructure.runtime_registry import (
     RuntimeTargetRegistry,

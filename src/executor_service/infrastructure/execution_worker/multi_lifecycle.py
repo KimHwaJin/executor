@@ -46,11 +46,11 @@ from executor_service.infrastructure.execution_worker.event_writer import (
 from executor_service.infrastructure.execution_worker.execution_state import (
     fail_active_operation_without_attempt,
 )
-from executor_service.infrastructure.execution_worker.runtime_calls import (
-    RuntimeDriverProvider,
-)
 from executor_service.infrastructure.execution_worker.session_recovery import (
     RuntimeSessionRecovery,
+)
+from executor_service.infrastructure.runtime_drivers import (
+    RuntimeDriverProvider,
 )
 
 WAITING_PAGE_SIZE = 500

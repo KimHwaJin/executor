@@ -42,7 +42,6 @@ from executor_service.infrastructure.execution_worker.run_finalizer import (
     ExecutionRunFinalizer,
 )
 from executor_service.infrastructure.execution_worker.runtime_calls import (
-    RuntimeDriverProvider,
     run_runtime_operation,
 )
 from executor_service.infrastructure.execution_worker.step_executor import (
@@ -59,6 +58,9 @@ from executor_service.infrastructure.execution_worker.types import (
 )
 from executor_service.infrastructure.runtime_diagnostics import (
     log_runtime_failure,
+)
+from executor_service.infrastructure.runtime_drivers import (
+    RuntimeDriverProvider,
 )
 from executor_service.infrastructure.runtime_user_ids import RuntimeUserIds
 from executor_service.infrastructure.workspace import WorkspaceManager

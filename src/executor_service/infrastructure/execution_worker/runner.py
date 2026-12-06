@@ -33,9 +33,6 @@ from executor_service.infrastructure.execution_worker.notebook_projector import 
 from executor_service.infrastructure.execution_worker.run_finalizer import (
     ExecutionRunFinalizer,
 )
-from executor_service.infrastructure.execution_worker.runtime_calls import (
-    RuntimeDriverProvider,
-)
 from executor_service.infrastructure.execution_worker.single_runner import (
     SingleExecutionRunner,
 )
@@ -44,6 +41,9 @@ from executor_service.infrastructure.execution_worker.step_executor import (
 )
 from executor_service.infrastructure.execution_worker.step_flow import (
     StepFlow,
+)
+from executor_service.infrastructure.runtime_drivers import (
+    RuntimeDriverProvider,
 )
 from executor_service.infrastructure.runtime_user_ids import RuntimeUserIds
 from executor_service.infrastructure.workspace import WorkspaceManager

@@ -46,9 +46,6 @@ from executor_service.infrastructure.execution_worker.event_writer import (
 from executor_service.infrastructure.execution_worker.lease_heartbeat import (
     LeaseHeartbeatManager,
 )
-from executor_service.infrastructure.execution_worker.runtime_calls import (
-    RuntimeDriverProvider,
-)
 from executor_service.infrastructure.execution_worker.runtime_cleanup import (
     best_effort_session_stop,
 )
@@ -57,6 +54,9 @@ from executor_service.infrastructure.execution_worker.types import (
 )
 from executor_service.infrastructure.runtime_diagnostics import (
     log_runtime_failure,
+)
+from executor_service.infrastructure.runtime_drivers import (
+    RuntimeDriverProvider,
 )
 
 logger = logging.getLogger(__name__)
