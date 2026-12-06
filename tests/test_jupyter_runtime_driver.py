@@ -613,6 +613,50 @@ async def test_start_execution_submits_once_per_request_id() -> None:
     }
 
 
+async def test_start_execution_runs_only_on_the_expected_kernel_process() -> (
+    None
+):
+    requests: list[httpx.Request] = []
+    responses = iter(
+        [
+            httpx.Response(201, json={"created": True, "instance_id": "p1"}),
+            # An extension older than process tracking reports none.
+            httpx.Response(201, json={"created": True}),
+            httpx.Response(409, json={"code": "kernel_instance_changed"}),
+            httpx.Response(409, json={"code": "something_else"}),
+        ]
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return next(responses)
+
+    driver = JupyterRuntimeDriver("http://jupyter.invalid", "secret")
+    await driver._client.aclose()
+    driver._client = httpx.AsyncClient(
+        transport=httpx.MockTransport(handler),
+        base_url="http://jupyter.invalid",
+    )
+    try:
+        assert (
+            await driver.start_execution("kernel-1", _REQUEST_ID, "a") == "p1"
+        )
+        assert (
+            await driver.start_execution("kernel-1", _REQUEST_ID, "b", "p1")
+            is None
+        )
+        with pytest.raises(RuntimeSessionLostError, match="restarted"):
+            await driver.start_execution("kernel-1", _REQUEST_ID, "c", "p1")
+        with pytest.raises(RuntimeDriverError) as conflict:
+            await driver.start_execution("kernel-1", _REQUEST_ID, "d", "p1")
+    finally:
+        await driver.close()
+
+    assert not isinstance(conflict.value, RuntimeSessionLostError)
+    assert "expected_instance_id" not in json.loads(requests[0].content)
+    assert json.loads(requests[1].content)["expected_instance_id"] == "p1"
+
+
 async def test_start_execution_resubmits_after_a_lost_response(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

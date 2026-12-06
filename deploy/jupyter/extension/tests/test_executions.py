@@ -10,6 +10,7 @@ from executor_resource_extension.executions import (
     ExecutionJournals,
     JournalBusyError,
     JournalNotFoundError,
+    KernelInstanceChangedError,
     KernelNotFoundError,
 )
 
@@ -437,3 +438,160 @@ async def test_client_of_a_lost_or_removed_kernel_is_closed(
     other = str(uuid4())
     assert await journals.start(manager, "other", other, "pass")
     assert kept.stopped
+
+
+async def test_journal_header_records_the_kernel_process(
+    tmp_path: Path,
+) -> None:
+    client = Client()
+    manager = Manager(client)
+    journals = _journals(tmp_path)
+    request_id = str(uuid4())
+
+    assert await journals.start(manager, "kernel", request_id, "x", "first")
+    # A resent request reports the process the code went to.
+    assert not await journals.start(manager, "kernel", request_id, "x")
+    assert journals.instance_id("kernel", request_id) == "first"
+    with pytest.raises(JournalNotFoundError):
+        journals.instance_id("other", request_id)
+    assert client.sent == ["x"]
+
+
+async def test_code_is_not_sent_to_a_restarted_kernel(tmp_path: Path) -> None:
+    client = Client()
+    state = KernelState()
+    journals = _journals(tmp_path, state)
+    request_id = str(uuid4())
+    state.instance_id = "restarted"
+
+    with pytest.raises(KernelInstanceChangedError):
+        await journals.start(
+            Manager(client), "kernel", request_id, "x", "first"
+        )
+
+    assert client.sent == []
+    assert not (tmp_path / f"{request_id}.jsonl").exists()
+
+
+class RestartingClient(Client):
+    """The kernel restarts while the client waits for it to be ready."""
+
+    def __init__(self, kernel_holder: list[Kernel]) -> None:
+        super().__init__()
+        self._kernel_holder = kernel_holder
+
+    async def wait_for_ready(self, timeout: float) -> None:  # noqa: ASYNC109
+        self._kernel_holder[0].provisioner.process = Process()
+
+
+async def test_restart_while_the_client_gets_ready_sends_nothing(
+    tmp_path: Path,
+) -> None:
+    holder: list[Kernel] = []
+    client = RestartingClient(holder)
+    manager = Manager(client)
+    holder.append(manager.kernels["kernel"])
+    journals = _journals(tmp_path)
+    request_id = str(uuid4())
+
+    with pytest.raises(KernelInstanceChangedError):
+        await journals.start(manager, "kernel", request_id, "x")
+
+    assert client.sent == [] and client.stopped
+    assert not (tmp_path / f"{request_id}.jsonl").exists()
+
+
+async def test_unrelated_messages_do_not_postpone_the_kernel_check(
+    tmp_path: Path,
+) -> None:
+    client = Client()
+    state = KernelState()
+    journals = _journals(tmp_path, state, liveness_seconds=0.05)
+    request_id = str(uuid4())
+    await journals.start(Manager(client), "kernel", request_id, "work()")
+    state.instance_id = "restarted"
+
+    async def chatter() -> None:
+        while True:
+            client.output("noise", parent="unrelated")
+            await asyncio.sleep(0.01)
+
+    noise = asyncio.create_task(chatter())
+    try:
+        entries = await _collect(journals, request_id)
+    finally:
+        noise.cancel()
+
+    assert entries[-1]["state"] == "LOST"
+
+
+async def test_restart_before_completion_reads_as_lost(
+    tmp_path: Path,
+) -> None:
+    client = Client()
+    state = KernelState()
+    journals = _journals(tmp_path, state)
+    request_id = str(uuid4())
+    await journals.start(Manager(client), "kernel", request_id, "work()")
+    state.instance_id = "restarted"
+    client.finish()
+
+    entries = await _collect(journals, request_id)
+
+    assert entries[-1]["state"] == "LOST"
+    assert client.stopped
+
+
+@pytest.mark.parametrize("disk_refuses_the_end", [False, True])
+async def test_journal_write_failure_releases_followers(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    disk_refuses_the_end: bool,
+) -> None:
+    client = Client()
+    journals = _journals(tmp_path)
+    request_id = str(uuid4())
+    refused = {"a", "r+b"} if disk_refuses_the_end else {"a"}
+    real_open = Path.open
+
+    def failing_open(self: Path, mode: str = "r", *args: Any, **kw: Any):
+        if self.suffix == ".jsonl" and mode in refused:
+            raise OSError("disk full")
+        return real_open(self, mode, *args, **kw)
+
+    monkeypatch.setattr(Path, "open", failing_open)
+    try:
+        await journals.start(Manager(client), "kernel", request_id, "work()")
+        entries = await _collect(journals, request_id)
+        # A follower that joins later gets the same end.
+        again = await _collect(journals, request_id)
+    finally:
+        monkeypatch.undo()
+
+    assert entries[-1]["state"] == "LOST"
+    assert entries[-1]["seq"] == 1
+    assert [e for e in again if e["type"] == "terminal"] == [entries[-1]]
+    assert client.stopped
+    lines = (tmp_path / f"{request_id}.jsonl").read_text().splitlines()
+    assert len(lines) == (1 if disk_refuses_the_end else 2)
+
+
+async def test_cut_short_line_left_by_an_earlier_server_is_dropped(
+    tmp_path: Path,
+) -> None:
+    request_id = str(uuid4())
+    client = Client()
+    first = _journals(tmp_path)
+    await first.start(Manager(client), "kernel", request_id, "work()")
+    client.output("whole\n")
+    await asyncio.sleep(0.01)
+    path = tmp_path / f"{request_id}.jsonl"
+    with path.open("a", encoding="utf-8") as journal:
+        journal.write('{"seq":2,"type":"mess')
+
+    entries = await _collect(_journals(tmp_path), request_id)
+
+    assert [entry.get("seq") for entry in entries] == [1, 1, 2]
+    assert entries[-1]["state"] == "LOST"
+    lines = path.read_text().splitlines()
+    assert [json.loads(line).get("seq") for line in lines] == [None, 1, 2]

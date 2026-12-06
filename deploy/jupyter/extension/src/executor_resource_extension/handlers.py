@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from datetime import UTC, datetime
 from functools import partial
@@ -28,6 +29,7 @@ from executor_resource_extension.executions import (
     ExecutionJournals,
     JournalBusyError,
     JournalNotFoundError,
+    KernelInstanceChangedError,
     KernelNotFoundError,
 )
 from executor_resource_extension.file_download import (
@@ -161,11 +163,16 @@ class ExecutionStartHandler(APIHandler):
         if not isinstance(payload, dict):
             raise web.HTTPError(400, reason="JSON object body is required.")
         try:
+            request_id = str(payload["request_id"])
+            expected = payload.get("expected_instance_id")
+            if expected is not None and not isinstance(expected, str):
+                raise ValueError("expected_instance_id must be a string.")
             created = await journals.start(
                 self.kernel_manager,
                 kernel_id,
-                str(payload["request_id"]),
+                request_id,
                 str(payload["code"]),
+                expected,
             )
         except (KeyError, ValueError) as exc:
             raise web.HTTPError(
@@ -173,8 +180,16 @@ class ExecutionStartHandler(APIHandler):
             ) from exc
         except KernelNotFoundError as exc:
             raise web.HTTPError(404, reason="Kernel was not found.") from exc
+        except KernelInstanceChangedError:
+            # The kernel restarted: the state earlier Steps built is gone.
+            self.set_status(409)
+            self.finish({"code": "kernel_instance_changed"})
+            return
+        instance_id = None
+        with contextlib.suppress(JournalNotFoundError):
+            instance_id = journals.instance_id(kernel_id, request_id)
         self.set_status(201 if created else 200)
-        self.finish({"created": created})
+        self.finish({"created": created, "instance_id": instance_id})
 
 
 class ExecutionJournalHandler(APIHandler):

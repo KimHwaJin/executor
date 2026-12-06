@@ -470,6 +470,7 @@ COLUMNS_FROM_0017_ON = (
     ("executions", "records_purged_at", "TIMESTAMPTZ"),
     ("executions", "purge_retry_at", "TIMESTAMPTZ"),
     ("runtime_targets", "probe_generation", "UUID"),
+    ("executions", "runtime_instance_id", "VARCHAR(255)"),
 )
 COLUMNS_FROM_0013_ON = (
     *COLUMNS_FROM_0017_ON,
@@ -2662,7 +2663,7 @@ async def test_current_baseline_repeated_upgrade_preserves_events(
             text("SELECT count(*) FROM event_retention_lease")
         )
 
-    assert revision == EXPECTED_SCHEMA_REVISION == "0020"
+    assert revision == EXPECTED_SCHEMA_REVISION == "0021"
     assert maintenance_count == retention_count == 1
     assert migrated_event is not None
     assert migrated_event.execution_id == execution.id
@@ -2703,7 +2704,7 @@ async def test_current_baseline_downgrade_and_recreate(
             text("SELECT singleton_key FROM event_retention_lease")
         )
     assert tables == set(Base.metadata.tables) | {"alembic_version"}
-    assert revision == EXPECTED_SCHEMA_REVISION == "0020"
+    assert revision == EXPECTED_SCHEMA_REVISION == "0021"
     assert admission == "ACTIVE"
     assert retention_key == "events"
 

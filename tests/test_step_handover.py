@@ -87,11 +87,17 @@ class JournalKernel(InMemoryRuntimeStorage):
         return "journal-kernel"
 
     async def start_execution(
-        self, session_id: str, request_id: UUID, code: str
-    ) -> None:
+        self,
+        session_id: str,
+        request_id: UUID,
+        code: str,
+        expected_instance_id: str | None = None,
+    ) -> str | None:
         if request_id not in type(self).submitted:
             type(self).submissions.append(code)
-        await super().start_execution(session_id, request_id, code)
+        return await super().start_execution(
+            session_id, request_id, code, expected_instance_id
+        )
 
     async def follow_execution(
         self,

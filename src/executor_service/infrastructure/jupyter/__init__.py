@@ -125,9 +125,15 @@ class JupyterRuntimeDriver:
         return await self._sessions.list_ids()
 
     async def start_execution(
-        self, session_id: str, request_id: UUID, code: str
-    ) -> None:
-        await self._execution.start(session_id, request_id, code)
+        self,
+        session_id: str,
+        request_id: UUID,
+        code: str,
+        expected_instance_id: str | None = None,
+    ) -> str | None:
+        return await self._execution.start(
+            session_id, request_id, code, expected_instance_id
+        )
 
     async def follow_execution(
         self,

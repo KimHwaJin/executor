@@ -61,19 +61,31 @@ class JupyterKernelExecutor:
         self._reconnect_seconds = reconnect_seconds
 
     async def start(
-        self, session_id: str, request_id: UUID, code: str
-    ) -> None:
+        self,
+        session_id: str,
+        request_id: UUID,
+        code: str,
+        expected_instance_id: str | None = None,
+    ) -> str | None:
+        """Submit code; return the kernel process it went to, if reported.
+
+        An extension older than process tracking ignores the expected
+        process and reports none, so the check is skipped there.
+        """
         # Jupyter may still send the code after a lost response, so never
         # give up on a transport error: resubmitting the same request ID is
         # safe and tells whether it was accepted.
+        payload = {"request_id": str(request_id), "code": code}
+        if expected_instance_id is not None:
+            payload["expected_instance_id"] = expected_instance_id
         disconnected_at: float | None = None
         while True:
             try:
                 response = await self._transport.request(
                     "POST",
                     f"/executor/kernels/{session_id}/executions",
-                    json={"request_id": str(request_id), "code": code},
-                    allowed_statuses={200, 201, 404},
+                    json=payload,
+                    allowed_statuses={200, 201, 404, 409},
                 )
                 break
             except RuntimeDriverError as exc:
@@ -85,6 +97,18 @@ class JupyterKernelExecutor:
             raise RuntimeSessionLostError(
                 "Jupyter kernel was not found when submitting code."
             )
+        body = _json_object(response)
+        if response.status_code == 409:
+            if body.get("code") == "kernel_instance_changed":
+                raise RuntimeSessionLostError(
+                    "Jupyter kernel restarted after the previous Step; the "
+                    "state it built is gone."
+                )
+            raise RuntimeDriverError(
+                "Jupyter rejected the execution request with a conflict."
+            )
+        instance_id = body.get("instance_id")
+        return instance_id if isinstance(instance_id, str) else None
 
     async def release(self, session_id: str, request_id: UUID) -> None:
         await self._transport.request(
@@ -255,6 +279,14 @@ def _non_negative(value: object) -> int | float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     return value if value >= 0 else None
+
+
+def _json_object(response: httpx.Response) -> dict[str, Any]:
+    try:
+        body = response.json()
+    except ValueError:
+        return {}
+    return body if isinstance(body, dict) else {}
 
 
 async def _decode(raw: str | bytes) -> Any:

@@ -51,10 +51,16 @@ class JournalBusyError(RuntimeError):
     """A running execution's journal cannot be deleted."""
 
 
+class KernelInstanceChangedError(RuntimeError):
+    """The kernel process is not the one the caller ran earlier Steps on."""
+
+
 class _Recording:
     def __init__(self) -> None:
         self.changed = asyncio.Condition()
         self.task: asyncio.Task[None] | None = None
+        # Set when the recorder stops, before followers are woken.
+        self.done = False
 
 
 class ExecutionJournals:
@@ -82,6 +88,9 @@ class ExecutionJournals:
         # Journals written by an earlier server process can never finish.
         self._server_id = uuid4().hex
         self._recordings: dict[str, _Recording] = {}
+        # The terminal entry of each journal this process finished, kept in
+        # memory so followers get it even when the disk refused the line.
+        self._terminals: dict[str, dict[str, Any]] = {}
         # One ready client per kernel process, kept between requests:
         # opening channels and waiting for the kernel costs far more than
         # the code of a short Step. Keyed by kernel ID, with the process
@@ -113,9 +122,18 @@ class ExecutionJournals:
         )
 
     async def start(
-        self, manager: Any, kernel_id: str, request_id: str, code: str
+        self,
+        manager: Any,
+        kernel_id: str,
+        request_id: str,
+        code: str,
+        expected_instance_id: str | None = None,
     ) -> bool:
-        """Send code once; False means the request was already accepted."""
+        """Send code once; False means the request was already accepted.
+
+        With ``expected_instance_id``, code is sent only to that kernel
+        process: a restarted kernel lost the state earlier Steps built.
+        """
 
         path = self._path(request_id)
         if path.exists():
@@ -124,19 +142,36 @@ class ExecutionJournals:
             raise KernelNotFoundError(kernel_id)
         self._remove_expired()
         kernel = manager.get_kernel(kernel_id)
+        process = getattr(kernel.provisioner, "process", None)
         identity = await self._kernel_state.observe(manager, kernel_id)
         if not identity["alive"]:
             raise KernelNotFoundError(kernel_id)
+        instance_id = identity["instance_id"]
+        if expected_instance_id is not None and (
+            instance_id != expected_instance_id
+        ):
+            raise KernelInstanceChangedError(kernel_id)
         client, kept = await self._ready_client(
-            manager, kernel, kernel_id, identity["instance_id"]
+            manager, kernel, kernel_id, instance_id
         )
         try:
+            # Waiting for the client gave the kernel time to restart. From
+            # here to sending the code nothing awaits, so the process checked
+            # now is the one that receives it.
+            if (
+                kernel_id not in manager
+                or manager.get_kernel(kernel_id) is not kernel
+                or getattr(kernel.provisioner, "process", None) is not process
+            ):
+                self._release_client(kernel_id, client, kept, reusable=False)
+                raise KernelInstanceChangedError(kernel_id)
             header = _line(
                 {
                     "type": "header",
                     "request_id": request_id,
                     "kernel_id": kernel_id,
                     "server_id": self._server_id,
+                    "instance_id": instance_id,
                 }
             )
             try:
@@ -147,6 +182,11 @@ class ExecutionJournals:
             except FileExistsError:
                 self._release_client(kernel_id, client, kept, reusable=True)
                 return False
+            except BaseException:
+                # A partial header would read as an accepted request.
+                with contextlib.suppress(OSError):
+                    path.unlink()
+                raise
             # No await between the header and the code: a journal always
             # has a recording behind it.
             usage = self._usages.start(kernel_pid(kernel))
@@ -157,6 +197,8 @@ class ExecutionJournals:
                 allow_stdin=False,
                 stop_on_error=True,
             )
+        except KernelInstanceChangedError:
+            raise
         except BaseException:
             self._release_client(kernel_id, client, kept, reusable=False)
             raise
@@ -166,7 +208,7 @@ class ExecutionJournals:
             self._record(
                 manager,
                 kernel_id,
-                identity["instance_id"],
+                instance_id,
                 # Held to read how this process ended once it is replaced.
                 getattr(kernel.provisioner, "process", None),
                 memory_limit_events(self._cgroup_root),
@@ -180,6 +222,24 @@ class ExecutionJournals:
             )
         )
         return True
+
+    def instance_id(self, kernel_id: str, request_id: str) -> str | None:
+        """The kernel process a request was sent to, from its header.
+
+        None for a journal written before headers recorded it.
+        """
+
+        return self._header(kernel_id, request_id).get("instance_id")
+
+    def _header(self, kernel_id: str, request_id: str) -> dict[str, Any]:
+        try:
+            with self._path(request_id).open("rb") as journal:
+                header = json.loads(journal.readline())
+        except FileNotFoundError as exc:
+            raise JournalNotFoundError(request_id) from exc
+        if header["kernel_id"] != kernel_id:
+            raise JournalNotFoundError(request_id)
+        return header
 
     async def _ready_client(
         self, manager: Any, kernel: Any, kernel_id: str, instance_id: str
@@ -234,8 +294,7 @@ class ExecutionJournals:
         if not path.exists():
             raise JournalNotFoundError(request_id)
         recording = self._recordings.get(request_id)
-        # Lines are written whole on the event loop, so a reader never sees a
-        # partial line. Binary mode keeps tell() an exact byte offset.
+        # Binary mode keeps tell() an exact byte offset.
         with path.open("rb") as journal:
             header = json.loads(journal.readline())
             if header["kernel_id"] != kernel_id:
@@ -243,8 +302,9 @@ class ExecutionJournals:
             caught_up = False
             last_seq = 0
             while True:
+                complete = journal.tell()
                 line = journal.readline()
-                if line:
+                if line.endswith(b"\n"):
                     entry = json.loads(line)
                     last_seq = entry["seq"]
                     if last_seq > after:
@@ -254,19 +314,40 @@ class ExecutionJournals:
                             yield _caught_up(last_seq, finished=True)
                         return
                     continue
+                # A line without its newline is still being written, or was
+                # cut short by a failed write: read it again later.
+                journal.seek(complete)
                 if not caught_up:
                     caught_up = True
                     yield _caught_up(last_seq, finished=False)
-                if recording is None or recording.task is None:
-                    # Recorded by an earlier server process or a recorder
-                    # that stopped without finishing: the kernel is gone.
-                    recording = self._finish_orphan(
-                        path, header, request_id, last_seq
-                    )
+                if recording is not None and not recording.done:
+                    async with recording.changed:
+                        if (
+                            not recording.done
+                            and journal.tell() == path.stat().st_size
+                        ):
+                            await recording.changed.wait()
                     continue
-                async with recording.changed:
-                    if journal.tell() == path.stat().st_size:
-                        await recording.changed.wait()
+                # The recorder has stopped. Anything it wrote is read first.
+                if self._has_complete_line(journal):
+                    continue
+                terminal = self._terminals.get(path.stem)
+                if terminal is None or terminal["seq"] <= last_seq:
+                    # Recorded by an earlier server process, or the disk
+                    # refused the recorder's last line.
+                    terminal = self._finish_orphan(
+                        path, header, last_seq, complete
+                    )
+                if terminal["seq"] > after:
+                    yield terminal
+                return
+
+    @staticmethod
+    def _has_complete_line(journal: Any) -> bool:
+        position = journal.tell()
+        line = journal.readline()
+        journal.seek(position)
+        return line.endswith(b"\n")
 
     def delete(self, kernel_id: str, request_id: str) -> None:
         path = self._path(request_id)
@@ -277,6 +358,7 @@ class ExecutionJournals:
                 if json.loads(journal.readline())["kernel_id"] != kernel_id:
                     raise JournalNotFoundError(request_id)
             path.unlink()
+        self._terminals.pop(str(UUID(request_id)), None)
 
     def _path(self, request_id: str) -> Path:
         return self._root / f"{UUID(request_id)}.jsonl"
@@ -285,25 +367,21 @@ class ExecutionJournals:
         self,
         path: Path,
         header: dict[str, Any],
-        request_id: str,
         last_seq: int,
-    ) -> _Recording:
-        recording = self._recordings.get(request_id)
-        if recording is not None:
-            return recording
-        with path.open("a", encoding="utf-8") as journal:
-            journal.write(
-                _line(
-                    _terminal(
-                        last_seq + 1,
-                        LOST,
-                        "The Jupyter server restarted during execution."
-                        if header["server_id"] != self._server_id
-                        else "Kernel execution recording stopped.",
-                    )
-                )
-            )
-        return _Recording()
+        complete: int,
+    ) -> dict[str, Any]:
+        """End a journal whose recorder is gone; code is never sent again."""
+
+        terminal = _terminal(
+            last_seq + 1,
+            LOST,
+            "The Jupyter server restarted during execution."
+            if header["server_id"] != self._server_id
+            else "Kernel execution recording stopped.",
+        )
+        self._terminals[path.stem] = terminal
+        _append_after(path, complete, _line(terminal))
+        return terminal
 
     async def _record(
         self,
@@ -325,47 +403,68 @@ class ExecutionJournals:
         # Only a request that ran to its idle status leaves the channels
         # in a state the next request can use.
         completed = False
-        # One handle for the whole recording; flush makes each whole line
-        # visible to followers.
-        journal = path.open("a", encoding="utf-8")
+        journal = None
 
         async def append(entry: dict[str, Any]) -> None:
             nonlocal seq, size
-            seq += 1
-            line = _line({"seq": seq, **entry})
+            line = _line({"seq": seq + 1, **entry})
+            if journal is None:
+                raise RuntimeError("The journal is not open.")
             journal.write(line)
             journal.flush()
+            seq += 1
             size += len(line.encode("utf-8"))
             async with recording.changed:
                 recording.changed.notify_all()
 
+        async def stopped(state: str, message: str) -> None:
+            """End the journal; followers get the end even if disk fails."""
+
+            terminal = _terminal(seq + 1, state, message)
+            self._terminals[request_id] = terminal
+            if journal is not None:
+                with contextlib.suppress(OSError, ValueError):
+                    journal.close()
+            _append_after(path, size, _line(terminal))
+
+        async def lost_kernel() -> bool:
+            current = await self._kernel_state.observe(manager, kernel_id)
+            if current["instance_id"] == instance_id:
+                return False
+            await append(
+                _terminal_entry(
+                    LOST,
+                    "The kernel process stopped or restarted "
+                    "during execution."
+                    + exit_reason(
+                        process,
+                        memory_events_before,
+                        memory_limit_events(self._cgroup_root),
+                    ),
+                )
+            )
+            return True
+
+        request_id = path.stem
         iopub = asyncio.ensure_future(client.get_iopub_msg())
         shell = asyncio.ensure_future(client.get_shell_msg())
+        next_check = time.monotonic() + self._liveness_seconds
         try:
+            # One handle for the whole recording; flush makes each whole
+            # line visible to followers.
+            journal = path.open("a", encoding="utf-8")
             while not (reply_received and idle_received):
                 done, _ = await asyncio.wait(
                     {iopub, shell},
                     timeout=self._liveness_seconds,
                     return_when=asyncio.FIRST_COMPLETED,
                 )
-                if not done:
-                    current = await self._kernel_state.observe(
-                        manager, kernel_id
-                    )
-                    if current["instance_id"] != instance_id:
-                        await append(
-                            _terminal_entry(
-                                LOST,
-                                "The kernel process stopped or restarted "
-                                "during execution."
-                                + exit_reason(
-                                    process,
-                                    memory_events_before,
-                                    memory_limit_events(self._cgroup_root),
-                                ),
-                            )
-                        )
+                # Messages for other requests must not postpone the check.
+                if not done or time.monotonic() >= next_check:
+                    next_check = time.monotonic() + self._liveness_seconds
+                    if await lost_kernel():
                         return
+                if not done:
                     continue
                 for future, channel in ((shell, "shell"), (iopub, "iopub")):
                     if future not in done:
@@ -401,6 +500,10 @@ class ExecutionJournals:
                             "content": content,
                         }
                     )
+            # The reply came from the process the code was sent to, but a
+            # restart since then leaves nothing for the next Step to use.
+            if await lost_kernel():
+                return
             completed = True
             await append(
                 _terminal_entry(
@@ -409,23 +512,22 @@ class ExecutionJournals:
             )
         except asyncio.CancelledError:
             # The server is stopping: end the journal so followers return.
-            await append(
-                _terminal_entry(LOST, "Kernel execution recording stopped.")
-            )
+            await stopped(LOST, "Kernel execution recording stopped.")
             raise
         except Exception as exc:
-            await append(
-                _terminal_entry(
-                    LOST,
-                    f"Kernel execution recording failed: {type(exc).__name__}.",
-                )
+            await stopped(
+                LOST,
+                f"Kernel execution recording failed: {type(exc).__name__}.",
             )
         finally:
-            journal.close()
+            if journal is not None:
+                with contextlib.suppress(OSError, ValueError):
+                    journal.close()
             iopub.cancel()
             shell.cancel()
             self._release_client(kernel_id, client, kept, reusable=completed)
-            self._recordings.pop(path.stem, None)
+            self._recordings.pop(request_id, None)
+            recording.done = True
             async with recording.changed:
                 recording.changed.notify_all()
 
@@ -440,6 +542,20 @@ class ExecutionJournals:
             with contextlib.suppress(FileNotFoundError):
                 if path.stat().st_mtime < cutoff:
                     path.unlink()
+                    self._terminals.pop(path.stem, None)
+
+
+def _append_after(path: Path, complete: int, line: str) -> None:
+    """Write a terminal line after the last complete one, if the disk can.
+
+    A cut-short line is removed first so the journal stays readable.
+    """
+
+    with contextlib.suppress(OSError):
+        with path.open("r+b") as journal:
+            journal.truncate(complete)
+            journal.seek(complete)
+            journal.write(line.encode("utf-8"))
 
 
 def _line(entry: dict[str, Any]) -> str:

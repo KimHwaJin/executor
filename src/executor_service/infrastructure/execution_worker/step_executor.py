@@ -123,6 +123,8 @@ class ExecutionStepExecutor:
         async with self._session_factory() as session, session.begin():
             execution, attempt = await require_active_lease(session, lease)
             execution.runtime_session_id = session_id
+            # A new kernel: the first Step records its process.
+            execution.runtime_instance_id = None
             attempt.runtime_session_id = session_id
 
     async def record_runtime_session(
@@ -134,6 +136,8 @@ class ExecutionStepExecutor:
     ) -> None:
         async with self._session_factory() as session, session.begin():
             execution, attempt = await require_active_lease(session, lease)
+            if execution.runtime_session_id != runtime_session_id:
+                execution.runtime_instance_id = None
             execution.runtime_session_id = runtime_session_id
             execution.workspace_path = workspace_path
             execution.notebook_path = notebook_path
@@ -153,7 +157,8 @@ class ExecutionStepExecutor:
         request_id = uuid4()
         baseline = snapshot_to_json(artifact_baseline)
         async with self._session_factory() as session, session.begin():
-            await require_active_lease(session, lease)
+            execution, _attempt = await require_active_lease(session, lease)
+            kernel_instance_id = execution.runtime_instance_id
             step = await session.scalar(
                 select(ExecutionStepORM).where(
                     ExecutionStepORM.execution_id == lease.execution_id,
@@ -240,13 +245,14 @@ class ExecutionStepExecutor:
             request_id=request_id,
             submitted=False,
             artifact_baseline=artifact_baseline,
+            kernel_instance_id=kernel_instance_id,
         )
 
     async def load_run(self, lease: ExecutionLease) -> StepRun:
         """Return the Step run a replacement Worker must follow."""
 
         async with self._session_factory() as session, session.begin():
-            await require_active_lease(session, lease)
+            execution, _attempt = await require_active_lease(session, lease)
             row = (
                 await session.execute(
                     select(
@@ -274,18 +280,24 @@ class ExecutionStepExecutor:
                 artifact_baseline=snapshot_from_json(
                     step_run.artifact_baseline
                 ),
+                kernel_instance_id=execution.runtime_instance_id,
             )
 
     async def _mark_submitted(
-        self, lease: ExecutionLease, run: StepRun
+        self, lease: ExecutionLease, run: StepRun, instance_id: str | None
     ) -> None:
         async with self._session_factory() as session, session.begin():
-            await require_active_lease(session, lease)
+            execution, _attempt = await require_active_lease(session, lease)
             await session.execute(
                 update(ExecutionStepRunORM)
                 .where(ExecutionStepRunORM.request_id == run.request_id)
                 .values(submitted_at=utc_now())
             )
+            # The first reported process is the one every later Step must
+            # run on. A waiting MULTI started before processes were
+            # reported adopts the first one it sees.
+            if execution.runtime_instance_id is None:
+                execution.runtime_instance_id = instance_id
 
     async def _record_handover_completed(
         self,
@@ -745,10 +757,13 @@ class ExecutionStepExecutor:
             )
             phase = "RUNTIME_EXECUTE"
             if not run.submitted:
-                await driver.start_execution(
-                    runtime_session_id, run.request_id, code
+                instance_id = await driver.start_execution(
+                    runtime_session_id,
+                    run.request_id,
+                    code,
+                    run.kernel_instance_id,
                 )
-                await self._mark_submitted(lease, run)
+                await self._mark_submitted(lease, run, instance_id)
             execution_result = await driver.follow_execution(
                 runtime_session_id,
                 run.request_id,
