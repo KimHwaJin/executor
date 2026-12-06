@@ -3,7 +3,7 @@
 import asyncio
 from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import ClassVar
+from typing import Any, ClassVar, cast
 from uuid import uuid4
 
 import pytest
@@ -61,11 +61,11 @@ class EndlessStepDriver(PartlyDeadDriver):
         await asyncio.sleep(3600)
         raise AssertionError("unreachable")
 
-    async def interrupt_session(self, runtime_session_id: str) -> None:
-        self.interrupted.append(runtime_session_id)
+    async def interrupt_session(self, _runtime_session_id: str) -> None:
+        self.interrupted.append(_runtime_session_id)
 
-    async def delete_session(self, runtime_session_id: str) -> None:
-        self.deleted.append(runtime_session_id)
+    async def delete_session(self, _runtime_session_id: str) -> None:
+        self.deleted.append(_runtime_session_id)
 
 
 @pytest_asyncio.fixture
@@ -100,7 +100,7 @@ async def test_lost_lease_frees_the_slot_before_the_step_ends(
     EndlessStepDriver.deleted = []
     EndlessStepDriver.interrupted = []
     EndlessStepDriver.running = asyncio.Event()
-    worker._lease_heartbeat._heartbeat_seconds = 0.05
+    cast(Any, worker._lease_heartbeat)._heartbeat_seconds = 0.05
 
     job = asyncio.create_task(worker._runner.run(execution.id))
     await asyncio.wait_for(EndlessStepDriver.running.wait(), timeout=5)
@@ -145,9 +145,10 @@ async def _lost_heartbeat() -> None:
 
 async def test_watch_cancels_its_job_with_the_lease_lost_message() -> None:
     async def job() -> str:
+        owner = asyncio.current_task()
+        assert owner is not None
         watch = ExecutionLeaseWatch(
-            asyncio.create_task(_lost_heartbeat()),
-            asyncio.current_task(),  # type: ignore[arg-type]
+            asyncio.create_task(_lost_heartbeat()), owner
         )
         try:
             await asyncio.sleep(10)
@@ -194,10 +195,9 @@ async def test_stopped_watch_ignores_a_later_lost_lease() -> None:
         raise ExecutionLeaseLostError(str(uuid4()))
 
     async def job() -> bool:
-        watch = ExecutionLeaseWatch(
-            asyncio.create_task(heartbeat()),
-            asyncio.current_task(),  # type: ignore[arg-type]
-        )
+        owner = asyncio.current_task()
+        assert owner is not None
+        watch = ExecutionLeaseWatch(asyncio.create_task(heartbeat()), owner)
         await watch.stop()
         gate.set()
         await asyncio.sleep(0.01)

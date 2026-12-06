@@ -67,7 +67,7 @@ async def _waiting_on_two_targets(
     engine: AsyncEngine,
     count: int,
     *,
-    expired: set[int] = frozenset(),
+    expired: frozenset[int] = frozenset(),
 ) -> tuple[list[UUID], str, str]:
     """``count`` waiting MULTIs, the first half on Target A, the rest on B."""
 
@@ -127,7 +127,7 @@ async def test_audit_reaches_every_page_and_lists_kernels_once_per_target(
 ) -> None:
     monkeypatch.setattr(multi_lifecycle, "WAITING_PAGE_SIZE", 3)
     ids, a, b = await _waiting_on_two_targets(
-        execution_service, engine, 8, expired={0, 1}
+        execution_service, engine, 8, expired=frozenset({0, 1})
     )
     KernelListDriver.live = {
         # kernel-audit-3 is gone from Target A.

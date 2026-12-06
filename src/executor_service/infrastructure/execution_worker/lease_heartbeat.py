@@ -4,6 +4,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import update
@@ -47,7 +48,7 @@ class ExecutionLeaseWatch:
     """
 
     def __init__(
-        self, heartbeat: "asyncio.Task[None]", owner: "asyncio.Task[object]"
+        self, heartbeat: "asyncio.Task[None]", owner: "asyncio.Task[Any]"
     ) -> None:
         self._heartbeat = heartbeat
         self._owner = owner

@@ -14,6 +14,7 @@ from uuid import UUID
 
 from sqlalchemy import (
     ColumnElement,
+    SQLColumnExpression,
     and_,
     delete,
     exists,
@@ -312,7 +313,7 @@ def _not_held(scope: PurgeScope) -> list[ColumnElement[bool]]:
 
 
 def _live_artifact(
-    execution_id: UUID | ColumnElement[UUID],
+    execution_id: UUID | SQLColumnExpression[UUID],
 ) -> ColumnElement[bool]:
     return and_(
         ExecutionArtifactORM.execution_id == execution_id,
