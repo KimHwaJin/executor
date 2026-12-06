@@ -142,10 +142,12 @@ class ExecutionClaimer:
     async def claim(
         self, execution_id: UUID
     ) -> tuple[Execution, RuntimeTargetORM, ExecutionLease] | None:
+        """Take a QUEUED or FINALIZING Execution and start an Attempt on it.
+
+        None when another Worker holds the row, there is no work, admission
+        is closed, or no Target can take it now.
+        """
         now = utc_now()
-        lease_expires = now + timedelta(
-            seconds=self._settings.execution_lease_seconds
-        )
         async with self._session_factory() as session, session.begin():
             # Another Worker holding the row is already claiming it. Steps
             # load only once a Target is chosen: most claims of a backlog
@@ -168,249 +170,259 @@ class ExecutionClaimer:
             ):
                 return None
             operation: ExecutionOperationORM | None = None
-            if (
-                not execution_row.finalization_requested
-                and execution_row.active_operation_id is not None
-            ):
-                operation = await session.scalar(
-                    select(ExecutionOperationORM)
-                    .where(
-                        ExecutionOperationORM.id
-                        == execution_row.active_operation_id,
-                        ExecutionOperationORM.execution_id == execution_id,
-                        ExecutionOperationORM.status == OperationStatus.QUEUED,
+            if not execution_row.finalization_requested:
+                if execution_row.active_operation_id is not None:
+                    operation = await self._lock_queued_operation(
+                        session, execution_row
                     )
-                    .with_for_update()
-                )
-                if operation is None:
+                    if operation is None:
+                        return None
+                elif execution_row.retry_count == 0:
                     return None
-            elif (
-                not execution_row.finalization_requested
-                and execution_row.retry_count == 0
-            ):
-                return None
-            if (
-                execution_row.operation_mode == OperationMode.MULTI
-                and execution_row.runtime_session_id is not None
-                and execution_row.runtime_target_id is not None
-            ):
-                waiting_attempt = await session.scalar(
-                    select(ExecutionAttemptORM)
-                    .where(
-                        ExecutionAttemptORM.execution_id == execution_id,
-                        ExecutionAttemptORM.status == AttemptStatus.WAITING,
-                    )
-                    .with_for_update()
+            if _continues_waiting_multi(execution_row):
+                return await self._resume_waiting_multi(
+                    session, execution_row, operation, now
                 )
-                target = await session.scalar(
-                    select(RuntimeTargetORM)
-                    .where(
-                        RuntimeTargetORM.id == execution_row.runtime_target_id
-                    )
-                    .with_for_update()
-                )
-                if (
-                    waiting_attempt is None
-                    or target is None
-                    or not target.enabled
-                    or target.status == RuntimeTargetStatus.OFFLINE
-                    or target.runtime_type != execution_row.runtime_type
-                    or target.pool != execution_row.runtime_pool
-                    or waiting_attempt.runtime_type
-                    != execution_row.runtime_type
-                    or waiting_attempt.runtime_profile
-                    != execution_row.runtime_profile
-                    or execution_row.runtime_profile
-                    not in target.supported_profiles
-                ):
-                    return None
-                waiting_attempt.status = AttemptStatus.RUNNING
-                fencing_token = execution_row.fencing_token + 1
-                waiting_attempt.lease_owner = self._worker_id
-                waiting_attempt.lease_expires_at = lease_expires
-                waiting_attempt.heartbeat_at = now
-                waiting_attempt.fencing_token = fencing_token
-                waiting_attempt.error_message = None
-                waiting_attempt.failure_type = None
-                waiting_attempt.retry_strategy = RetryStrategy.NOT_RETRYABLE
-                waiting_attempt.runtime_session_cleanup_status = (
-                    RuntimeSessionCleanupStatus.NOT_REQUIRED
-                )
-                waiting_attempt.runtime_abort_status = (
-                    RuntimeAbortStatus.NOT_REQUIRED
-                )
-                require_execution_transition(
-                    execution_row.status, ExecutionStatus.RUNNING
-                )
-                execution_row.status = ExecutionStatus.RUNNING
-                execution_row.lease_owner = self._worker_id
-                execution_row.lease_expires_at = lease_expires
-                execution_row.heartbeat_at = now
-                execution_row.fencing_token = fencing_token
-                execution_row.execution_expires_at = (
-                    execution_row.execution_expires_at
-                    or (execution_row.started_at or now)
-                    + timedelta(
-                        seconds=self._settings.execution_max_runtime_seconds
-                    )
-                )
-                execution_row.error_message = None
-                execution_row.failure_type = None
-                execution_row.runtime_session_cleanup_status = (
-                    RuntimeSessionCleanupStatus.NOT_REQUIRED
-                )
-                execution_row.runtime_abort_status = (
-                    RuntimeAbortStatus.NOT_REQUIRED
-                )
-                execution_row.updated_at = now
-                execution_row.version += 1
-                if operation is not None:
-                    operation.status = OperationStatus.RUNNING
-                    operation.execution_attempt_id = waiting_attempt.id
-                    operation.started_at = now
-                    operation.updated_at = now
-                await _attach_run_steps(session, execution_row)
-                return (
-                    execution_row.to_domain(),
-                    target,
-                    ExecutionLease(
-                        execution_id=execution_id,
-                        attempt_id=waiting_attempt.id,
-                        owner=self._worker_id,
-                        fencing_token=fencing_token,
-                    ),
-                )
-            is_resume = (
-                execution_row.retry_count > 0
-                and execution_row.retry_strategy
-                == RetryStrategy.FROM_FAILED_STEP
-                and execution_row.retry_from_sequence is not None
-                and execution_row.runtime_session_id is not None
-                and execution_row.runtime_target_id is not None
-            )
+            is_resume = _resumes_retained_session(execution_row)
             if is_resume:
-                if (
-                    execution_row.retained_runtime_session_until is None
-                    or execution_row.retained_runtime_session_until <= now
-                ):
-                    # The retained-session cleanup loop owns expiry finalization and cleanup.
-                    return None
-                target = await session.scalar(
-                    select(RuntimeTargetORM)
-                    .where(
-                        RuntimeTargetORM.id == execution_row.runtime_target_id
-                    )
-                    .with_for_update()
+                target = await self._retained_target(
+                    session, execution_row, now
                 )
-                if (
-                    target is None
-                    or not target.enabled
-                    or target.runtime_type != execution_row.runtime_type
-                    or target.pool != execution_row.runtime_pool
-                    or execution_row.runtime_profile
-                    not in target.supported_profiles
-                ):
-                    await self._fail_unavailable_retained_retry(
-                        session,
-                        execution_row,
-                        now,
-                        "The retained Runtime Target is missing or disabled before retry.",
-                    )
-                    return None
-                if target.status == RuntimeTargetStatus.OFFLINE:
-                    # OFFLINE can be temporary. Keep the retry pinned to the original target and
-                    # session until health monitoring recovers it or the retention window expires.
-                    return None
-            if not is_resume:
+            else:
                 target = await self._target_selector.select(
                     session, execution_row
                 )
             if target is None:
                 return None
-            attempt_number = (
-                await session.scalar(
-                    select(func.count(ExecutionAttemptORM.id)).where(
-                        ExecutionAttemptORM.execution_id == execution_id
-                    )
+            return await self._start_attempt(
+                session, execution_row, operation, target, now, is_resume
+            )
+
+    @staticmethod
+    async def _lock_queued_operation(
+        session: AsyncSession, execution_row: ExecutionORM
+    ) -> ExecutionOperationORM | None:
+        return await session.scalar(
+            select(ExecutionOperationORM)
+            .where(
+                ExecutionOperationORM.id == execution_row.active_operation_id,
+                ExecutionOperationORM.execution_id == execution_row.id,
+                ExecutionOperationORM.status == OperationStatus.QUEUED,
+            )
+            .with_for_update()
+        )
+
+    async def _resume_waiting_multi(
+        self,
+        session: AsyncSession,
+        execution_row: ExecutionORM,
+        operation: ExecutionOperationORM | None,
+        now: datetime,
+    ) -> tuple[Execution, RuntimeTargetORM, ExecutionLease] | None:
+        """Run the next Operation on the MULTI kernel's WAITING Attempt.
+
+        The kernel lives on one Target, so the Operation waits while that
+        Target cannot take it.
+        """
+        waiting_attempt = await session.scalar(
+            select(ExecutionAttemptORM)
+            .where(
+                ExecutionAttemptORM.execution_id == execution_row.id,
+                ExecutionAttemptORM.status == AttemptStatus.WAITING,
+            )
+            .with_for_update()
+        )
+        target = await session.scalar(
+            select(RuntimeTargetORM)
+            .where(RuntimeTargetORM.id == execution_row.runtime_target_id)
+            .with_for_update()
+        )
+        if (
+            waiting_attempt is None
+            or target is None
+            or not target.enabled
+            or target.status == RuntimeTargetStatus.OFFLINE
+            or target.runtime_type != execution_row.runtime_type
+            or target.pool != execution_row.runtime_pool
+            or waiting_attempt.runtime_type != execution_row.runtime_type
+            or waiting_attempt.runtime_profile != execution_row.runtime_profile
+            or execution_row.runtime_profile not in target.supported_profiles
+        ):
+            return None
+        fencing_token = execution_row.fencing_token + 1
+        lease_expires = self._lease_expiry(now)
+        waiting_attempt.status = AttemptStatus.RUNNING
+        waiting_attempt.lease_owner = self._worker_id
+        waiting_attempt.lease_expires_at = lease_expires
+        waiting_attempt.heartbeat_at = now
+        waiting_attempt.fencing_token = fencing_token
+        waiting_attempt.error_message = None
+        waiting_attempt.failure_type = None
+        waiting_attempt.retry_strategy = RetryStrategy.NOT_RETRYABLE
+        waiting_attempt.runtime_session_cleanup_status = (
+            RuntimeSessionCleanupStatus.NOT_REQUIRED
+        )
+        waiting_attempt.runtime_abort_status = RuntimeAbortStatus.NOT_REQUIRED
+        self._take_lease(
+            execution_row,
+            fencing_token,
+            now,
+            execution_row.started_at or now,
+        )
+        if operation is not None:
+            _start_operation(operation, waiting_attempt.id, now)
+        await _attach_run_steps(session, execution_row)
+        return (
+            execution_row.to_domain(),
+            target,
+            ExecutionLease(
+                execution_id=execution_row.id,
+                attempt_id=waiting_attempt.id,
+                owner=self._worker_id,
+                fencing_token=fencing_token,
+            ),
+        )
+
+    async def _retained_target(
+        self,
+        session: AsyncSession,
+        execution_row: ExecutionORM,
+        now: datetime,
+    ) -> RuntimeTargetORM | None:
+        """The Target holding the kept kernel, if a retry can use it now.
+
+        A Target that is gone or no longer fits fails the retry; one that is
+        only OFFLINE keeps it waiting.
+        """
+        if (
+            execution_row.retained_runtime_session_until is None
+            or execution_row.retained_runtime_session_until <= now
+        ):
+            # The retained-session cleanup loop owns expiry finalization and cleanup.
+            return None
+        target = await session.scalar(
+            select(RuntimeTargetORM)
+            .where(RuntimeTargetORM.id == execution_row.runtime_target_id)
+            .with_for_update()
+        )
+        if (
+            target is None
+            or not target.enabled
+            or target.runtime_type != execution_row.runtime_type
+            or target.pool != execution_row.runtime_pool
+            or execution_row.runtime_profile not in target.supported_profiles
+        ):
+            await self._fail_unavailable_retained_retry(
+                session,
+                execution_row,
+                now,
+                "The retained Runtime Target is missing or disabled before retry.",
+            )
+            return None
+        if target.status == RuntimeTargetStatus.OFFLINE:
+            # OFFLINE can be temporary. Keep the retry pinned to the original target and
+            # session until health monitoring recovers it or the retention window expires.
+            return None
+        return target
+
+    async def _start_attempt(
+        self,
+        session: AsyncSession,
+        execution_row: ExecutionORM,
+        operation: ExecutionOperationORM | None,
+        target: RuntimeTargetORM,
+        now: datetime,
+        is_resume: bool,
+    ) -> tuple[Execution, RuntimeTargetORM, ExecutionLease]:
+        """Open a new Attempt on the chosen Target and lease it to us."""
+        execution_id = execution_row.id
+        attempt_number = (
+            await session.scalar(
+                select(func.count(ExecutionAttemptORM.id)).where(
+                    ExecutionAttemptORM.execution_id == execution_id
                 )
-                or 0
-            ) + 1
-            attempt_id = uuid4()
-            fencing_token = execution_row.fencing_token + 1
-            session.add(
-                ExecutionAttemptORM(
-                    id=attempt_id,
-                    execution_id=execution_id,
-                    attempt_number=attempt_number,
-                    runtime_type=execution_row.runtime_type,
-                    runtime_profile=execution_row.runtime_profile,
-                    runtime_target_id=target.id,
-                    status=AttemptStatus.RUNNING,
-                    lease_owner=self._worker_id,
-                    lease_expires_at=lease_expires,
-                    heartbeat_at=now,
-                    fencing_token=fencing_token,
-                    created_by_client=(
-                        execution_row.updated_by_client
-                        or execution_row.created_by_client
-                    ),
-                    created_by=execution_row.updated_by
-                    or execution_row.created_by,
-                    updated_by_client=(
-                        execution_row.updated_by_client
-                        or execution_row.created_by_client
-                    ),
-                    updated_by=execution_row.updated_by
-                    or execution_row.created_by,
-                    started_at=now,
-                )
             )
-            if operation is not None:
-                operation.status = OperationStatus.RUNNING
-                operation.execution_attempt_id = attempt_id
-                operation.started_at = now
-                operation.updated_at = now
-            require_execution_transition(
-                execution_row.status, ExecutionStatus.RUNNING
+            or 0
+        ) + 1
+        attempt_id = uuid4()
+        fencing_token = execution_row.fencing_token + 1
+        requested_by_client = (
+            execution_row.updated_by_client or execution_row.created_by_client
+        )
+        requested_by = execution_row.updated_by or execution_row.created_by
+        session.add(
+            ExecutionAttemptORM(
+                id=attempt_id,
+                execution_id=execution_id,
+                attempt_number=attempt_number,
+                runtime_type=execution_row.runtime_type,
+                runtime_profile=execution_row.runtime_profile,
+                runtime_target_id=target.id,
+                status=AttemptStatus.RUNNING,
+                lease_owner=self._worker_id,
+                lease_expires_at=self._lease_expiry(now),
+                heartbeat_at=now,
+                fencing_token=fencing_token,
+                created_by_client=requested_by_client,
+                created_by=requested_by,
+                updated_by_client=requested_by_client,
+                updated_by=requested_by,
+                started_at=now,
             )
-            execution_row.status = ExecutionStatus.RUNNING
-            execution_row.runtime_target_id = target.id
-            execution_row.lease_owner = self._worker_id
-            execution_row.lease_expires_at = lease_expires
-            execution_row.heartbeat_at = now
-            execution_row.fencing_token = fencing_token
-            started_at = execution_row.started_at or now
-            execution_row.started_at = started_at
-            execution_row.execution_expires_at = (
-                execution_row.execution_expires_at
-                or started_at
-                + timedelta(
-                    seconds=self._settings.execution_max_runtime_seconds
-                )
-            )
-            execution_row.error_message = None
-            execution_row.failure_type = None
-            if not is_resume:
-                execution_row.retained_runtime_session_until = None
-            execution_row.runtime_session_cleanup_status = (
-                RuntimeSessionCleanupStatus.NOT_REQUIRED
-            )
-            execution_row.runtime_abort_status = (
-                RuntimeAbortStatus.NOT_REQUIRED
-            )
-            execution_row.updated_at = now
-            execution_row.version += 1
-            await _attach_run_steps(session, execution_row)
-            return (
-                execution_row.to_domain(),
-                target,
-                ExecutionLease(
-                    execution_id=execution_id,
-                    attempt_id=attempt_id,
-                    owner=self._worker_id,
-                    fencing_token=fencing_token,
-                ),
-            )
+        )
+        if operation is not None:
+            _start_operation(operation, attempt_id, now)
+        started_at = execution_row.started_at or now
+        execution_row.runtime_target_id = target.id
+        execution_row.started_at = started_at
+        self._take_lease(execution_row, fencing_token, now, started_at)
+        if not is_resume:
+            execution_row.retained_runtime_session_until = None
+        await _attach_run_steps(session, execution_row)
+        return (
+            execution_row.to_domain(),
+            target,
+            ExecutionLease(
+                execution_id=execution_id,
+                attempt_id=attempt_id,
+                owner=self._worker_id,
+                fencing_token=fencing_token,
+            ),
+        )
+
+    def _lease_expiry(self, now: datetime) -> datetime:
+        return now + timedelta(seconds=self._settings.execution_lease_seconds)
+
+    def _take_lease(
+        self,
+        execution_row: ExecutionORM,
+        fencing_token: int,
+        now: datetime,
+        started_at: datetime,
+    ) -> None:
+        """Move the Execution to RUNNING under this Worker's new lease."""
+        require_execution_transition(
+            execution_row.status, ExecutionStatus.RUNNING
+        )
+        execution_row.status = ExecutionStatus.RUNNING
+        execution_row.lease_owner = self._worker_id
+        execution_row.lease_expires_at = self._lease_expiry(now)
+        execution_row.heartbeat_at = now
+        execution_row.fencing_token = fencing_token
+        # Set once, on the first run: a retry keeps the original deadline.
+        execution_row.execution_expires_at = (
+            execution_row.execution_expires_at
+            or started_at
+            + timedelta(seconds=self._settings.execution_max_runtime_seconds)
+        )
+        execution_row.error_message = None
+        execution_row.failure_type = None
+        execution_row.runtime_session_cleanup_status = (
+            RuntimeSessionCleanupStatus.NOT_REQUIRED
+        )
+        execution_row.runtime_abort_status = RuntimeAbortStatus.NOT_REQUIRED
+        execution_row.updated_at = now
+        execution_row.version += 1
 
     async def claim_handover(
         self, execution_id: UUID
@@ -689,3 +701,32 @@ async def _attach_run_steps(
     set_committed_value(
         execution, "steps", list(await session.scalars(statement))
     )
+
+
+def _continues_waiting_multi(execution_row: ExecutionORM) -> bool:
+    """A MULTI Execution whose kernel is kept for its next Operation."""
+    return (
+        execution_row.operation_mode == OperationMode.MULTI
+        and execution_row.runtime_session_id is not None
+        and execution_row.runtime_target_id is not None
+    )
+
+
+def _resumes_retained_session(execution_row: ExecutionORM) -> bool:
+    """A FROM_FAILED_STEP retry that continues on the kernel it kept."""
+    return (
+        execution_row.retry_count > 0
+        and execution_row.retry_strategy == RetryStrategy.FROM_FAILED_STEP
+        and execution_row.retry_from_sequence is not None
+        and execution_row.runtime_session_id is not None
+        and execution_row.runtime_target_id is not None
+    )
+
+
+def _start_operation(
+    operation: ExecutionOperationORM, attempt_id: UUID, now: datetime
+) -> None:
+    operation.status = OperationStatus.RUNNING
+    operation.execution_attempt_id = attempt_id
+    operation.started_at = now
+    operation.updated_at = now
