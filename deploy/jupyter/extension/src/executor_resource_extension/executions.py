@@ -307,6 +307,12 @@ class ExecutionJournals:
                 if line.endswith(b"\n"):
                     entry = json.loads(line)
                     last_seq = entry["seq"]
+                    if entry["type"] == "terminal":
+                        # An end the disk refused after writing it was
+                        # replaced in memory; the replacement wins.
+                        kept = self._terminals.get(path.stem)
+                        if kept is not None and kept["seq"] == last_seq:
+                            entry = kept
                     if last_seq > after:
                         yield entry
                     if entry["type"] == "terminal":
@@ -412,6 +418,13 @@ class ExecutionJournals:
                 raise RuntimeError("The journal is not open.")
             journal.write(line)
             journal.flush()
+            if entry["type"] == "terminal":
+                # The end counts only once the disk has accepted it: an
+                # error reported by fsync or close turns it into LOST.
+                # Nothing awaits between the write and here, so no
+                # follower has read the line yet.
+                os.fsync(journal.fileno())
+                journal.close()
             seq += 1
             size += len(line.encode("utf-8"))
             async with recording.changed:
@@ -504,12 +517,12 @@ class ExecutionJournals:
             # restart since then leaves nothing for the next Step to use.
             if await lost_kernel():
                 return
-            completed = True
             await append(
                 _terminal_entry(
                     COMPLETED, usage=await asyncio.to_thread(usage.finish)
                 )
             )
+            completed = True
         except asyncio.CancelledError:
             # The server is stopping: end the journal so followers return.
             await stopped(LOST, "Kernel execution recording stopped.")

@@ -595,3 +595,62 @@ async def test_cut_short_line_left_by_an_earlier_server_is_dropped(
     assert entries[-1]["state"] == "LOST"
     lines = path.read_text().splitlines()
     assert [json.loads(line).get("seq") for line in lines] == [None, 1, 2]
+
+
+class _CloseFails:
+    """A journal handle whose close reports a disk error."""
+
+    def __init__(self, handle: Any) -> None:
+        self._handle = handle
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._handle, name)
+
+    def close(self) -> None:
+        self._handle.close()
+        raise OSError("close failed")
+
+
+@pytest.mark.parametrize("failing", ["fsync", "close"])
+@pytest.mark.parametrize("disk_keeps_the_line", [False, True])
+async def test_completion_the_disk_refuses_reads_as_lost(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failing: str,
+    disk_keeps_the_line: bool,
+) -> None:
+    client = Client()
+    journals = _journals(tmp_path)
+    request_id = str(uuid4())
+    real_open = Path.open
+
+    def journal_open(self: Path, mode: str = "r", *args: Any, **kw: Any):
+        if self.suffix == ".jsonl" and mode == "r+b" and disk_keeps_the_line:
+            raise OSError("disk full")
+        handle = real_open(self, mode, *args, **kw)
+        if self.suffix == ".jsonl" and mode == "a" and failing == "close":
+            return _CloseFails(handle)
+        return handle
+
+    def fsync(_fd: int) -> None:
+        raise OSError("fsync failed")
+
+    monkeypatch.setattr(Path, "open", journal_open)
+    if failing == "fsync":
+        monkeypatch.setattr(
+            "executor_resource_extension.executions.os.fsync", fsync
+        )
+    await journals.start(Manager(client), "kernel", request_id, "work()")
+    client.output("out\n")
+    client.finish()
+    try:
+        entries = await _collect(journals, request_id)
+        again = await _collect(journals, request_id)
+    finally:
+        monkeypatch.undo()
+
+    for seen in (entries, again):
+        [terminal] = [e for e in seen if e["type"] == "terminal"]
+        assert terminal["state"] == "LOST"
+        assert terminal["seq"] == 3
+    assert client.stopped
