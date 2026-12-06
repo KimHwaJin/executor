@@ -67,11 +67,11 @@ flowchart LR
 
 | 외부 요소 | 관계 | 계약 |
 |---|---|---|
-| gaia-api-service | 주 호출자. 실행 제출, 결과 조회, 이벤트 구독 | `src/executor_service/interfaces/http/`, `src/executor_service/infrastructure/events.py` |
+| gaia-api-service | 주 호출자. 실행 제출, 결과 조회, 이벤트 구독 | `dev_docs/executor-api.md`, `dev_docs/executor-events.md` |
 | batch | 배치 실행 제출(BATCH 풀) | 같음 |
 | PostgreSQL | 유일한 상태 원본이자 Pod 간 조율 수단 | 02 문서 |
-| Redis | 이벤트 전달 전용. 테넌트별 Stream | `src/executor_service/infrastructure/events.py`, `src/executor_service/infrastructure/outbox.py` |
-| 공유 PV | Agent·Executor가 같은 경로로 마운트. 입력 파일과 결과 파일 | `docs/shared-pv-path-contract.md`, `src/executor_service/infrastructure/result_storage/` |
+| Redis | 이벤트 전달 전용. 테넌트별 Stream | `dev_docs/executor-events.md` |
+| 공유 PV | Agent·Executor가 같은 경로로 마운트. 입력 파일과 결과 파일 | `docs/shared-pv-path-contract.md`, `dev_docs/step-result-manifest.md` |
 | Jupyter Runtime Target | 커널 실행. Executor 전용 확장 필수 | `src/executor_service/domain/runtime.py` |
 
 ---
@@ -241,7 +241,7 @@ ERD와 테이블 정의는 [02 문서](02-DB-설계서.md).
 | 이벤트 진단 | `GET /event-streams[/{tenant}[/entries|/groups/{group}/pending]]` | admin |
 | 상태 | `/healthz`, `/readyz`(공개), `/workerz`(admin) | |
 
-전체 계약은 `src/executor_service/interfaces/contracts/`의 요청·응답 모델이다.
+전체 계약은 `dev_docs/api-reference/`와 OpenAPI(`dev_docs/api-reference/openapi.json`).
 
 ### 6.2 인증과 식별
 
@@ -257,15 +257,15 @@ ERD와 테이블 정의는 [02 문서](02-DB-설계서.md).
 
 ### 6.3 MCP
 
-`/mcp`(Streamable HTTP, stateless). 도구 31개, REST와 같은 유스케이스·계약을 쓴다. 운영(stg·prd)에서는 꺼져 있고 개발·검증용이다. 목록은 `src/executor_service/interfaces/mcp/server.py`.
+`/mcp`(Streamable HTTP, stateless). 도구 31개, REST와 같은 유스케이스·계약을 쓴다. 운영(stg·prd)에서는 꺼져 있고 개발·검증용이다. 목록은 `dev_docs/api-reference/04-mcp.md`.
 
 ### 6.4 이벤트
 
-Redis Stream `executor.events.{tenant}`, 봉투 필드 `event_id`, `event_type`, `schema_version`("1.0"), `execution_id`, `event_sequence`, `payload`, `occurred_at`, `tenant_id`. 이벤트 8종과 payload는 `src/executor_service/infrastructure/events.py`. 보장: 실행 단위 순서, at-least-once.
+Redis Stream `executor.events.{tenant}`, 봉투 필드 `event_id`, `event_type`, `schema_version`("1.0"), `execution_id`, `event_sequence`, `payload`, `occurred_at`, `tenant_id`. 이벤트 8종과 payload는 `src/executor_service/infrastructure/events.py`, 소비자 안내는 `dev_docs/executor-events.md`. 보장: 실행 단위 순서, at-least-once.
 
 ### 6.5 오류 형식
 
-`{"error": {"code", "message", "details"}}`. `code`는 대문자 snake_case이고 호출자는 이것으로만 분기한다. 코드 목록은 `src/executor_service/domain/errors.py`. DB 연결 문제는 `503 DATABASE_UNAVAILABLE`(재시도 가능), 그 외 예기치 못한 오류는 `500 INTERNAL_ERROR`.
+`{"error": {"code", "message", "details"}}`. `code`는 대문자 snake_case이고 호출자는 이것으로만 분기한다. 코드 목록은 `src/executor_service/domain/errors.py`, 문서는 `dev_docs/errors.md`. DB 연결 문제는 `503 DATABASE_UNAVAILABLE`(재시도 가능), 그 외 예기치 못한 오류는 `500 INTERNAL_ERROR`.
 
 ### 6.6 Runtime 계약 (Executor ↔ Jupyter 확장)
 
