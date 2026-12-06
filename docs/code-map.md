@@ -20,7 +20,8 @@
 
 1. **제출.** `interfaces/http/executions/commands.py` 또는 `interfaces/mcp/server.py`가 요청을
    `application/commands.py`의 명령으로 바꾼다. `application/services/submission.py`가 검증하고
-   Execution, Step, Operation 행과 `EXECUTION_QUEUED` 이벤트를 한 트랜잭션에 저장한다.
+   소스 스냅샷을 공유 저장소에 쓴 뒤 Execution, Step, Operation 행을 한 트랜잭션에 저장한다.
+   제출은 이벤트를 만들지 않는다. 첫 이벤트는 Worker가 시작할 때의 `execution.started`다.
 2. **깨우기.** 커밋이 끝나면 `container.py`가 같은 프로세스의 Worker를 바로 깨운다. 다른 Pod는
    1초(`RECONCILE_INTERVAL_SECONDS`)마다 스스로 DB를 다시 본다. Redis는 Worker를 깨우는 데 쓰지 않는다.
 3. **수락.** `execution_worker/work_admission.py`가 처리할 QUEUED 행, 넘겨받을 handover, 취소

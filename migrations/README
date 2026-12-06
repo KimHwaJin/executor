@@ -1,15 +1,18 @@
 Single-database Alembic environment for the Executor PostgreSQL schema.
 
-Revision `0001` is the complete schema baseline recorded on 2026-08-31 and the only current
-revision. It includes durable Execution events and replaces all previous development migrations,
-including the former compatibility bridge. Databases created before this reset must be recreated,
-even if they were stamped `0001`. Do not stamp an old database to bypass schema creation.
+Revision `0001` is the complete schema baseline recorded on 2026-08-31. It replaced all previous
+development migrations, so databases created before that reset must be recreated, even if they
+were stamped `0001`. Do not stamp an old database to bypass schema creation. Later revisions are
+numbered `0002`, `0003`, ... and each one is additive or follows the expand-then-contract rule in
+CONTRIBUTING.md.
 
-Create or verify a database with:
+Create, upgrade or verify a database with:
 
     uv run alembic upgrade head
     uv run alembic current
     uv run alembic check
 
-Service startup never runs Alembic automatically. Run it as a release/init job before starting
-Executor processes.
+With `DB_AUTO_MIGRATE=true` the service runs the same upgrade at startup, before the Worker
+starts; one Pod at a time holds a PostgreSQL advisory lock while the others wait. See
+docs/startup-migrations.md. When adding a revision, also raise `EXPECTED_SCHEMA_REVISION` in
+src/executor_service/container.py.
