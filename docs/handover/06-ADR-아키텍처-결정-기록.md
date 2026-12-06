@@ -84,7 +84,7 @@
 
 **결정.** `src/executor_service/infrastructure/execution_worker/worker.py`는 수명 파사드만 맡고, 수락(`src/executor_service/infrastructure/execution_worker/work_admission.py`), 슬롯(`src/executor_service/infrastructure/execution_worker/dispatcher.py`), claim(`src/executor_service/infrastructure/execution_worker/claiming.py`), 모드별 실행(`src/executor_service/infrastructure/execution_worker/single_runner.py`, `src/executor_service/infrastructure/execution_worker/multi_runner.py`), 공통 Step 처리(`src/executor_service/infrastructure/execution_worker/step_flow.py`), 결과 반영(`src/executor_service/infrastructure/execution_worker/step_executor.py`), 마감(`src/executor_service/infrastructure/execution_worker/run_finalizer.py`), 취소(`src/executor_service/infrastructure/execution_worker/cancellation.py`), 회수(`src/executor_service/infrastructure/execution_worker/lease_recovery.py`), 이벤트(`src/executor_service/infrastructure/execution_worker/event_writer/`)로 나눈다. 협력 객체는 파사드를 import하지 않는다. 믹스인, 호환 프록시, 범용 `utils.py`로 결합을 감추지 않는다.
 
-**결과.** 협력 객체 단위로 테스트한다. 대신 실행 하나를 따라가려면 여러 파일을 넘나들어야 해서 [01 문서 10.1](01-소스코드-설명서.md#101-읽는-순서-반나절)의 읽는 순서를 둔다.
+**결과.** 협력 객체 단위로 나뉘어 각 책임이 작다. 대신 실행 하나를 따라가려면 여러 파일을 넘나들어야 해서 [01 문서 9.1](01-소스코드-설명서.md#91-읽는-순서-반나절)의 읽는 순서를 둔다.
 
 **근거.** 저장소 ADR-003, 공유 폴더 `notes/2026-12-06-작업이력.md` 3장.
 
@@ -143,7 +143,7 @@
 
 **맥락.** 배포 플랫폼(내부 폐쇄망 SaaS k8s)은 멀티 컨테이너(사이드카)를 허용하지 않고, CPU 기반 HPA가 자동 적용된다. Worker를 별도 Deployment로 두면 HPA 정책과 배포 단위가 둘이 되고, API Pod만 늘고 Worker는 그대로인 상황이 생긴다.
 
-**결정.** Uvicorn 프로세스 하나의 이벤트 루프에 HTTP 처리, Worker, Outbox, 주기 작업을 함께 띄운다. 조립은 `src/executor_service/container.py`, 수명은 FastAPI lifespan(`container.start()`/`stop()`). `RUNTIME_ENABLED=false`면 Worker 없이 API만 뜬다(테스트·특수 용도).
+**결정.** Uvicorn 프로세스 하나의 이벤트 루프에 HTTP 처리, Worker, Outbox, 주기 작업을 함께 띄운다. 조립은 `src/executor_service/container.py`, 수명은 FastAPI lifespan(`container.start()`/`stop()`). `RUNTIME_ENABLED=false`면 Worker 없이 API만 뜬다(특수 용도).
 
 **검토한 대안.** API Deployment와 Worker Deployment 분리(플랫폼 HPA·배포 정책과 안 맞음), 한 컨테이너 안 다중 프로세스(gunicorn 워커 여럿: Worker가 프로세스마다 생겨 슬롯·주기 작업 관리가 복잡).
 
@@ -306,7 +306,7 @@
 
 **맥락.** 플랫폼에 ConfigMap과 Secret이 없다.
 
-**결정.** `config.yml`(공통)과 `config.{APP_ENV}.yml`을 이미지에 넣고 `APP_ENV`로 고른다. 환경변수가 파일보다 우선한다. 호출자 API 키는 SHA-256만 둔다(교체 중 신·구 공존). Redis 비밀번호는 사내 AES 암호문, Runtime Target 토큰은 DB에 Fernet(`RUNTIME_CREDENTIAL_KEY`)으로 암호화해 둔다. 모든 키와 기본값은 `config.example.yml`에 설명하고 테스트가 `src/executor_service/settings.py`와 일치를 검사한다.
+**결정.** `config.yml`(공통)과 `config.{APP_ENV}.yml`을 이미지에 넣고 `APP_ENV`로 고른다. 환경변수가 파일보다 우선한다. 호출자 API 키는 SHA-256만 둔다(교체 중 신·구 공존). Redis 비밀번호는 사내 AES 암호문, Runtime Target 토큰은 DB에 Fernet(`RUNTIME_CREDENTIAL_KEY`)으로 암호화해 둔다. 모든 키와 기본값은 `config.example.yml`에 설명하고 `src/executor_service/settings.py`와 맞춘다.
 
 **결과.** 설정 변경도 이미지 재빌드·재배포다. `RUNTIME_CREDENTIAL_KEY`를 바꾸면 Target을 전부 다시 등록해야 한다.
 
@@ -361,9 +361,9 @@
 
 **맥락.** MCP는 Agent가 도구로 Executor를 직접 부르는 경로였지만, 현재 운영 호출자는 REST를 쓰고 내부망 규정상 운영에서 열 필요가 없다. 코드 리뷰 대비 검토에서 MCP 서버(731줄 함수)를 지울지 논의했다.
 
-**결정.** MCP 서버는 유지하고(개발·검증, 테스트 Agent가 사용) 도구 그룹별 등록 함수로 나눈다. 도구는 REST와 같은 유스케이스·계약을 쓰고 로직을 갖지 않는다. stg·prd는 `MCP_ENABLED: false`. 인증 미들웨어가 `/mcp`에도 똑같이 적용된다.
+**결정.** MCP 서버는 유지하고(개발·검증용) 도구 그룹별 등록 함수로 나눈다. 도구는 REST와 같은 유스케이스·계약을 쓰고 로직을 갖지 않는다. stg·prd는 `MCP_ENABLED: false`. 인증 미들웨어가 `/mcp`에도 똑같이 적용된다.
 
-**결과.** 기능 추가 시 MCP 도구도 맞춰야 하는 부담이 있다(01 문서 8.2). 쓰지 않기로 확정되면 `src/executor_service/interfaces/mcp/`와 관련 테스트만 지우면 되도록 경계를 유지한다.
+**결과.** 기능 추가 시 MCP 도구도 맞춰야 하는 부담이 있다(01 문서 8.2). 쓰지 않기로 확정되면 `src/executor_service/interfaces/mcp/`만 지우면 되도록 경계를 유지한다.
 
 **근거.** `notes/2026-12-06-작업이력.md` 4장, `src/executor_service/interfaces/mcp/server.py`.
 

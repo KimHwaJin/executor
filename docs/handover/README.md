@@ -9,7 +9,7 @@
 
 | 문서 | 내용 |
 |---|---|
-| [01. 소스코드 설명서](01-소스코드-설명서.md) | **코드 리뷰용.** 저장소 지도, 계층, 모듈 사전, 실행 흐름, Worker 상세, 불변식, 기능 추가 가이드(REST, MCP, 이벤트, 상태, 마이그레이션, 설정, Runtime, 주기 작업, 확장 API), 테스트 지도, 읽는 순서 |
+| [01. 소스코드 설명서](01-소스코드-설명서.md) | **코드 리뷰용.** 저장소 지도, 계층, 모듈 사전, 실행 흐름, Worker 상세, 불변식, 기능 추가 가이드(REST, MCP, 이벤트, 상태, 마이그레이션, 설정, Runtime, 주기 작업, 확장 API), 읽는 순서 |
 | [02. DB 설계서와 ERD](02-DB-설계서.md) | 논리·물리 설계, ERD, 마이그레이션 이력, 보존과 purge, 공유 스토리지 구조, 테이블별 정의(생성) |
 | [03. 운영자 가이드](03-운영자-가이드.md) | 부하 지점, 스케일·재시작 동작, 장애 진단, 진단 SQL, 운영 작업(Target, 접수 중단, 커널 정리, Jupyter 배포 조건), purge |
 | [04. 유지보수 가이드](04-유지보수-가이드.md) | 작업·머지 규칙, 변경 체크리스트, 같이 고칠 문서, 릴리스·배포·롤백, 의존성 갱신, 정기 점검, 남은 일 |
@@ -72,15 +72,13 @@ Python 3.12, FastAPI + Uvicorn, SQLAlchemy 2 (async, psycopg 3), Alembic, redis-
 |---|---|
 | `src/executor_service/` | 서비스 코드 (205개 파일, 약 33,900줄) |
 | `migrations/versions/` | Alembic 리비전 `0001`~`0019` |
-| `tests/` | 단위·통합 테스트 |
-| `scripts/` | 스모크·부하·장애 주입 스크립트 |
 | `deploy/jupyter/` | Executor 전용 Jupyter 이미지와 확장 |
 | `docs/`, `dev_docs/` | 주제별 상세 문서(영문 위주). 이 묶음과 다르면 코드와 이 묶음이 기준 |
 | `config.yml`, `config.{dev,stg,prd}.yml` | 설정. 이미지에 함께 들어간다 |
 | `config.example.yml` | 모든 설정 키와 기본값, 한국어 설명. 서비스는 읽지 않는다 |
 
 - `main`에 직접 작업하지 않고 작업 브랜치에서 한다. 머지는 GitHub 버튼이 아니라 **로컬 `git merge` 후 push**한다.
-- 머지 전 확인: `uv run ruff check .`, `uv run ty check`, `uv run pytest`, `uv run alembic check`. 상세는 [04 문서](04-유지보수-가이드.md).
+- 머지 전 확인: `uv run ruff check .`, `uv run ty check`, `uv run alembic check`. 상세는 [04 문서](04-유지보수-가이드.md).
 - 스키마 변경은 확장 후 축소(expand, then contract) 원칙. 컬럼 삭제·이름 변경은 코드가 그 컬럼을 안 쓰게 된 **다음 릴리스**에 한다. 롤링 업데이트 중 구·신 Pod가 같은 스키마를 쓰기 때문이다.
 
 ## 5. 비밀값
@@ -89,7 +87,7 @@ Python 3.12, FastAPI + Uvicorn, SQLAlchemy 2 (async, psycopg 3), Alembic, redis-
 
 | 키 | 용도 | 주의 |
 |---|---|---|
-| `AUTH_CLIENTS[].key_sha256` | 호출자 API 키의 SHA-256 | 원문은 저장하지 않는다. 발급은 `scripts/generate_api_keys.py`, 교체 중에는 신·구 해시를 함께 둔다 |
+| `AUTH_CLIENTS[].key_sha256` | 호출자 API 키의 SHA-256 | 원문은 저장하지 않는다. 교체 중에는 신·구 해시를 함께 둔다 |
 | `DATABASE_URL` | PostgreSQL 접속 | |
 | `REDIS_URL` 또는 `REDIS_SENTINEL_*` | Redis 접속. prd는 Sentinel, 비밀번호는 사내 AES 암호문 | |
 | `RUNTIME_CREDENTIAL_KEY` | Runtime Target 토큰을 DB에 암호화하는 Fernet 키 | **바꾸면 등록된 Target 토큰을 모두 못 읽는다.** 교체하려면 Target을 전부 다시 등록해야 한다 |
@@ -108,7 +106,7 @@ Python 3.12, FastAPI + Uvicorn, SQLAlchemy 2 (async, psycopg 3), Alembic, redis-
 | 관측 | Step별 커널 최대 메모리·CPU 기록(0017), 실행·Target 커널 사용량 API |
 | 안정성 | Worker 루프가 죽으면 `/healthz` 503으로 재시작, 시작 전 Target 실패 시 재대기(최대 2회), 용량이 없으면 claim 시도 안 함, lease를 잃은 작업 즉시 중단 |
 | 운영 | 실행 데이터 purge API(0019), 실행 무관 Artifact 목록, 고아 커널 조회·삭제, MULTI 대기 감사 상한 제거 |
-| 코드 정리 | 러너·claim·MCP 등록 함수 분리, 드라이버 생성 일원화, `docs/code-map.md`·`docs/README.md`·`scripts/README.md` 추가 |
+| 코드 정리 | 러너·claim·MCP 등록 함수 분리, 드라이버 생성 일원화, `docs/code-map.md`·`docs/README.md` 추가 |
 
 전체 이력은 공유 폴더 `notes/2026-12-06-작업이력.md`와 저장소 `git log`.
 
@@ -125,7 +123,6 @@ Python 3.12, FastAPI + Uvicorn, SQLAlchemy 2 (async, psycopg 3), Alembic, redis-
 | 데이터 보존 정책 | purge 기능은 있지만 언제 무엇을 지울지 정하지 않았다. 자동 주기 purge 없음 |
 | 메트릭 없음 | `/metrics`가 없다. 관측은 로그, `/workerz`, 관리 API, SQL |
 | 출력 상한 미확정 | `RUNTIME_MAX_OUTPUT_MESSAGE_BYTES` 32 MiB는 운영값으로 승인되지 않았다 |
-| 품질 게이트 CI 미연결 | 게이트 스크립트는 있으나 사내 CI에 연결되지 않았다(`--integration`의 잘못된 파일 참조는 PR 50에서 수정) |
 | 커널별 메모리 상한 없음 | 배정 계산으로 OOM 가능성을 줄일 뿐, 돌고 있는 커널이 커지는 것은 막지 못한다 |
 
 ### 6.4 참고 기록

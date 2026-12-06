@@ -307,13 +307,13 @@ Executor 쪽 계약은 `src/executor_service/domain/runtime.py`의 `RuntimeDrive
 
 ## 9. 추적표 (요구 → 결정 → 코드)
 
-| 요구 | ADR | 핵심 코드 | 검증 |
-|---|---|---|---|
-| N-2 단일 컨테이너 | ADR-007 | `src/executor_service/container.py`, `src/executor_service/infrastructure/execution_worker/worker.py` | `tests/test_main.py`, `tests/test_http_endpoints.py` |
-| N-3 HPA | ADR-004, ADR-009, ADR-014 | `src/executor_service/infrastructure/execution_worker/work_admission.py`, `src/executor_service/infrastructure/cluster_passes.py`, `src/executor_service/infrastructure/execution_worker/worker.py stop` | `tests/test_work_admission.py`, `tests/test_worker_drain.py`, `tests/test_multi_worker_postgres.py` |
-| N-4 중복·혼입 방지 | ADR-008 | `src/executor_service/infrastructure/execution_leases.py`, `src/executor_service/infrastructure/execution_worker/claiming.py`, `src/executor_service/infrastructure/result_storage/paths.py` | `tests/test_lease_*`, `tests/test_cancellation_ownership.py` |
-| F-7 이벤트 | ADR-010 | `src/executor_service/infrastructure/execution_worker/event_writer/`, `src/executor_service/infrastructure/outbox.py` | `tests/test_events.py`, `tests/test_tenant_event_streams.py` |
-| F-1, F-2 비동기·멱등 | ADR-001, ADR-011 | `src/executor_service/application/services/submission.py`, `src/executor_service/domain/fingerprints.py` | `tests/test_execution_service.py` |
-| N-5 사용자 격리 | ADR-013 | `src/executor_service/infrastructure/runtime_user_ids.py`, 확장 `deploy/jupyter/extension/src/executor_resource_extension/provisioner.py`·`deploy/jupyter/extension/src/executor_resource_extension/isolation.py` | `tests/test_runtime_user_ids.py`, 확장 `deploy/jupyter/extension/tests/test_user_isolation.py` |
-| F-8 Runtime | ADR-006, ADR-012 | `src/executor_service/infrastructure/runtime_adapters.py`, `src/executor_service/infrastructure/runtime_target_selector.py` | `tests/test_runtime_adapters.py`, `tests/test_target_selector_logging.py` |
-| 저장소 분리 | ADR-002 | `src/executor_service/infrastructure/result_storage/`, `src/executor_service/infrastructure/runtime_storage.py` | `tests/test_result_storage.py`, `tests/test_runtime_storage_access.py` |
+| 요구 | ADR | 핵심 코드 |
+|---|---|---|
+| N-2 단일 컨테이너 | ADR-007 | `src/executor_service/container.py`, `src/executor_service/infrastructure/execution_worker/worker.py` |
+| N-3 HPA | ADR-004, ADR-009, ADR-014 | `src/executor_service/infrastructure/execution_worker/work_admission.py`, `src/executor_service/infrastructure/cluster_passes.py`, `src/executor_service/infrastructure/execution_worker/worker.py stop` |
+| N-4 중복·혼입 방지 | ADR-008 | `src/executor_service/infrastructure/execution_leases.py`, `src/executor_service/infrastructure/execution_worker/claiming.py`, `src/executor_service/infrastructure/result_storage/paths.py` |
+| F-7 이벤트 | ADR-010 | `src/executor_service/infrastructure/execution_worker/event_writer/`, `src/executor_service/infrastructure/outbox.py` |
+| F-1, F-2 비동기·멱등 | ADR-001, ADR-011 | `src/executor_service/application/services/submission.py`, `src/executor_service/domain/fingerprints.py` |
+| N-5 사용자 격리 | ADR-013 | `src/executor_service/infrastructure/runtime_user_ids.py`, 확장 `deploy/jupyter/extension/src/executor_resource_extension/provisioner.py`·`deploy/jupyter/extension/src/executor_resource_extension/isolation.py` |
+| F-8 Runtime | ADR-006, ADR-012 | `src/executor_service/infrastructure/runtime_adapters.py`, `src/executor_service/infrastructure/runtime_target_selector.py` |
+| 저장소 분리 | ADR-002 | `src/executor_service/infrastructure/result_storage/`, `src/executor_service/infrastructure/runtime_storage.py` |
