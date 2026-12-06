@@ -70,12 +70,12 @@ DOCS_ENABLED: true
 #                    다른 이름과 섞을 수 없다. relay: true일 때만 쓴다.
 #   admin            Runtime Target 등록·정비 같은 관리자 API 허용.
 AUTH_CLIENTS:
-  - name: pr-agentic-service
+  - name: gaia-api-service
     key_sha256: ["0000000000000000000000000000000000000000000000000000000000000000"]
     tenant: dtest-agent-service
     relay: true
     allowed_tenants: ["*"]
-  - name: pr-batch
+  - name: batch
     key_sha256: ["0000000000000000000000000000000000000000000000000000000000000001"]
     relay: true
     allowed_tenants: ["*"]
@@ -105,7 +105,7 @@ MCP_ALLOWED_ORIGINS:
 # [환경별] 접속 URL(비밀값, 로그에 남기지 않는다). psycopg 드라이버를 쓴다.
 DATABASE_URL: "postgresql+psycopg://REPLACE_USER:REPLACE_PASSWORD@postgresql.infra.svc.cluster.local:5432/executor"
 # Pod당 상시 유지 커넥션 수. PostgreSQL(max_connections 100)을
-# pr-agentic-service, pr-batch와 나눠 쓰므로 Pod당 5 + 버스트 10 + readiness 1 =
+# gaia-api-service, batch와 나눠 쓰므로 Pod당 5 + 버스트 10 + readiness 1 =
 # 16개로 잡는다. HPA로 Pod가 늘면 Pod 수 × 16이 예산 안에 들어가야 한다.
 DATABASE_POOL_SIZE: 5
 # 풀이 가득 찼을 때 잠시 더 여는 커넥션 수.

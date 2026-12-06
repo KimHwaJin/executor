@@ -49,9 +49,9 @@ Executor는 호출자(Agent, Batch)가 보낸 Python 코드 묶음을 Jupyter �
 
 ```mermaid
 flowchart LR
-  A[pr-agentic-service] -- "REST (relay 키, 모든 테넌트 대리)" --> E
-  B[pr-batch] -- REST --> E
-  O[운영자 ops] -- "관리 REST (admin 키)" --> E
+  A[gaia-api-service] -- "REST (relay 키, 모든 테넌트 대리)" --> E
+  B[batch] -- REST --> E
+  O["gaia-api-service 관리자 화면 / 운영자"] -- "관리 REST (admin 키 ops)" --> E
   subgraph E["Executor Pod × N (HPA, 단일 컨테이너: API + Worker)"]
   end
   E <-- "상태, 조율(lease, 잠금)" --> DB[(PostgreSQL 공용)]
@@ -65,8 +65,8 @@ flowchart LR
 
 | 외부 요소 | 관계 | 계약 |
 |---|---|---|
-| pr-agentic-service | 주 호출자. 실행 제출, 결과 조회, 이벤트 구독 | `dev_docs/executor-api.md`, `dev_docs/executor-events.md` |
-| pr-batch | 배치 실행 제출(BATCH 풀) | 같음 |
+| gaia-api-service | 주 호출자. 실행 제출, 결과 조회, 이벤트 구독 | `dev_docs/executor-api.md`, `dev_docs/executor-events.md` |
+| batch | 배치 실행 제출(BATCH 풀) | 같음 |
 | PostgreSQL | 유일한 상태 원본이자 Pod 간 조율 수단 | 02 문서 |
 | Redis | 이벤트 전달 전용. 테넌트별 Stream | `dev_docs/executor-events.md` |
 | 공유 PV | Agent·Executor가 같은 경로로 마운트. 입력 파일과 결과 파일 | `docs/shared-pv-path-contract.md`, `dev_docs/step-result-manifest.md` |
@@ -251,7 +251,7 @@ ERD와 테이블 정의는 [02 문서](02-DB-설계서.md).
 | `X-Project-Id`, `X-Session-Id` | 사용자 분석 범위. 작업공간 경로가 된다 |
 | `X-Request-ID` | 추적용. 오류 로그에 남는다 |
 
-키 종류: relay(`pr-agentic-service`, `pr-batch`), admin(`ops`). 실행은 테넌트가 다르면 404로 숨기고, `X-User-Id`가 있으면 사용자까지 맞아야 한다.
+키 종류: relay(`gaia-api-service`, `batch`), admin(`ops`). 실행은 테넌트가 다르면 404로 숨기고, `X-User-Id`가 있으면 사용자까지 맞아야 한다.
 
 ### 6.3 MCP
 

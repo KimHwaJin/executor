@@ -32,8 +32,8 @@ def test_shipped_files_are_valid(workdir, monkeypatch, app_env):
     assert settings.db_auto_migrate is True
     assert settings.storage_root == Path("/mnt/data/dtest")
     assert {client.name for client in settings.auth_clients} == {
-        "pr-agentic-service",
-        "pr-batch",
+        "gaia-api-service",
+        "batch",
         "ops",
     }
     assert settings.docs_enabled is (app_env == "dev")

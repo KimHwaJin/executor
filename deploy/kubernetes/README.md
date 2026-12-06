@@ -136,7 +136,7 @@ Rolling out `0011` from `0010`:
 `0012` (caller authentication) is another exception. It makes `executions.tenant_id` NOT NULL,
 moves workspaces under `tenants/{tenant}/`, stops writing the shared `executor.events` Stream, and
 changes the API contract for every caller. It ships from an empty database and shared PV,
-together with pr-agentic-service and pr-batch: reset PostgreSQL and the Executor PV, deploy with
+together with gaia-api-service and batch: reset PostgreSQL and the Executor PV, deploy with
 `Recreate`, then register Runtime Targets with the `ops` key.
 
 New migrations follow expand/contract instead: a column is dropped only in the release after the

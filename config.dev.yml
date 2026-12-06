@@ -10,14 +10,14 @@ RUNTIME_CREDENTIAL_KEY: REPLACE_WITH_FERNET_KEY
 DOCS_ENABLED: true
 # Callers send X-Api-Key; only its SHA-256 is kept here. Replace each
 # placeholder hash; the placeholder matches no key. The relay keys may act
-# for any tenant: pr-agentic-service decides which tenants get a key.
+# for any tenant: gaia-api-service decides which tenants get a key.
 AUTH_CLIENTS:
-  - name: pr-agentic-service
+  - name: gaia-api-service
     key_sha256: ["0000000000000000000000000000000000000000000000000000000000000000"]
     tenant: dtest-agent-service
     relay: true
     allowed_tenants: ["*"]
-  - name: pr-batch
+  - name: batch
     key_sha256: ["0000000000000000000000000000000000000000000000000000000000000001"]
     relay: true
     allowed_tenants: ["*"]

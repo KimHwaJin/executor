@@ -56,7 +56,7 @@ The same rule guards the MCP `runtime_target_*` tools.
 
 ```yaml
 AUTH_CLIENTS:
-  - name: pr-agentic-service
+  - name: gaia-api-service
     key_sha256: ["<sha256 hex of the key>"]   # two entries during rotation
     tenant: dtest-agent-service
     relay: true
@@ -138,9 +138,9 @@ The command receipt includes Executor-owned IDs:
     "steps": [{"sequence": 0, "step_id": "..."}]
   },
   "state": {"status": "QUEUED", "version": 0},
-  "created_by_client": "pr-agentic-service",
+  "created_by_client": "gaia-api-service",
   "created_by": "7d1c2a8e-5b3f-4c9a-9e21-0f6a4b8c2d11",
-  "updated_by_client": "pr-agentic-service",
+  "updated_by_client": "gaia-api-service",
   "updated_by": "7d1c2a8e-5b3f-4c9a-9e21-0f6a4b8c2d11",
   "created_at": "...",
   "updated_at": "..."

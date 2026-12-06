@@ -25,8 +25,8 @@ def test_every_caller_gets_a_key_matching_a_valid_hash() -> None:
     generated = _generate("prd")
 
     assert [name for name, _, _ in generated] == [
-        "pr-agentic-service",
-        "pr-batch",
+        "gaia-api-service",
+        "batch",
         "ops",
     ]
     assert len({key for _, _, key in generated}) == 3
