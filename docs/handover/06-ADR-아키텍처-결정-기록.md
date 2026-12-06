@@ -54,7 +54,7 @@
 
 **결과.** Pod가 바뀌어도 요청이 끊기지 않고, 두 서비스가 독립 배포된다. 대신 호출자는 이벤트 구독 또는 롱폴(`wait_seconds`)로 완료를 알아내야 한다.
 
-**근거.** 저장소 `docs/architecture-decisions.md` ADR-001.
+**근거.** 저장소 `docs/architecture-decisions.md` ADR-001, `dev_docs/executor-api.md`.
 
 <a id="adr-002"></a>
 ## ADR-002. 저장소 소유를 공유 PV(결과)와 Jupyter PV(작업공간)로 나눈다
@@ -339,7 +339,7 @@
 
 **결과.** 호출자 분기가 단순하다. 새 오류는 `src/executor_service/domain/errors.py`에 코드와 HTTP 상태를 함께 정의한다.
 
-**근거.** 공유 폴더 `executor-review/error-format-unification-2026-11-01.md`.
+**근거.** 공유 폴더 `executor-review/error-format-unification-2026-11-01.md`, `dev_docs/errors.md`.
 
 <a id="adr-019"></a>
 ## ADR-019. Redis 최소 버전을 6.2로 올리고 `XTRIM MINID`로 보존한다

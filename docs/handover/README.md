@@ -72,7 +72,7 @@ Python 3.12, FastAPI + Uvicorn, SQLAlchemy 2 (async, psycopg 3), Alembic, redis-
 |---|---|
 | `src/executor_service/` | 서비스 코드 (205개 파일, 약 33,900줄) |
 | `migrations/versions/` | Alembic 리비전 `0001`~`0019` |
-| `docs/` | 주제별 상세 문서(영문 위주). 이 묶음과 다르면 코드와 이 묶음이 기준 |
+| `docs/`, `dev_docs/` | 주제별 상세 문서(영문 위주). 이 묶음과 다르면 코드와 이 묶음이 기준 |
 | `config.yml`, `config.{dev,stg,prd}.yml` | 설정. 이미지에 함께 들어간다 |
 | `config.example.yml` | 모든 설정 키와 기본값, 한국어 설명. 서비스는 읽지 않는다 |
 
