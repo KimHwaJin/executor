@@ -80,6 +80,8 @@ from executor_service.settings import Settings
 logger = logging.getLogger(__name__)
 
 RECONCILE_INTERVAL_SECONDS = 1
+# The one background task that ends by itself while the Worker runs.
+STARTUP_CLEANUP_TASK_NAME = "startup-runtime-session-cleanup"
 
 
 class ExecutionWorker:
@@ -223,6 +225,22 @@ class ExecutionWorker:
         return self._startup_cleanup_target_count
 
     @property
+    def background_loops_alive(self) -> bool:
+        """False once a loop that must run for the Worker's life has ended.
+
+        Such a Pod still answers HTTP but takes no work, so the liveness
+        probe restarts it. A draining or stopped Worker ends its loops on
+        purpose and stays alive.
+        """
+        if self._stopped or self._draining:
+            return True
+        return not any(
+            task.done()
+            for task in (*self._admission_loops, *self._maintenance_loops)
+            if task.get_name() != STARTUP_CLEANUP_TASK_NAME
+        )
+
+    @property
     def lifecycle_state(self) -> str:
         if self._stopped:
             return "STOPPED"
@@ -292,7 +310,7 @@ class ExecutionWorker:
                     self._lease_recovery.cleanup_targets(
                         startup_recovery.cleanup_targets
                     ),
-                    name="startup-runtime-session-cleanup",
+                    name=STARTUP_CLEANUP_TASK_NAME,
                 )
             )
         if self._maintenance_runs is not None:

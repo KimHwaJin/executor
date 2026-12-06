@@ -542,8 +542,8 @@ against target capacity and is deleted automatically when its retry window expir
 On graceful process shutdown, Worker admission stops before active jobs are touched. `/readyz`
 reports `worker_accepting=false`, PostgreSQL work admission stops, and
 active jobs may finish for up to `EXECUTION_DRAIN_TIMEOUT_SECONDS`. Only jobs still running after
-that deadline enter the existing `WORKER_SHUTDOWN` cleanup and recovery path. `/healthz` remains a
-process liveness check, while `/workerz` reports `STARTING`, `ACCEPTING`, `DRAINING`, or `STOPPED`,
+that deadline enter the existing `WORKER_SHUTDOWN` cleanup and recovery path. `/healthz` stays `200`
+while draining and returns `503` only when a Worker background loop ended by itself, while `/workerz` reports `STARTING`, `ACCEPTING`, `DRAINING`, or `STOPPED`,
 the local active execution count, and the latest startup reconciliation summary.
 
 For planned service maintenance, use `POST /api/v1/maintenance/drain` instead of stopping each

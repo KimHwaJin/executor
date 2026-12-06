@@ -216,7 +216,11 @@ def create_app(
         )
 
     @app.get("/healthz", include_in_schema=False)
-    async def healthz() -> dict[str, str]:
+    async def healthz(response: Response) -> dict[str, str]:
+        if not container.execution_worker.background_loops_alive:
+            # Kubernetes restarts the Pod; its Executions are handed over.
+            response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+            return {"status": "worker_stopped"}
         return {"status": "ok"}
 
     @app.get("/readyz", include_in_schema=False)

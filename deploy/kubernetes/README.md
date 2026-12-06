@@ -158,7 +158,9 @@ This deployment path requires no Kubernetes API access from inside the applicati
 
 ## Probes and endpoints
 
-- Startup/liveness: `GET /healthz` checks that the process serves HTTP.
+- Startup/liveness: `GET /healthz` checks that the process serves HTTP and
+  returns `503` when a Worker background loop ended by itself, so the Pod is
+  restarted. Startup and drain stay `200`.
 - Readiness: `GET /readyz` requires the expected database schema and a Worker accepting
   work. Redis is reported as `redis_reachable` but does not gate readiness, because the Outbox
   retries event publication. An empty Runtime Fleet does not make the control API unready.
