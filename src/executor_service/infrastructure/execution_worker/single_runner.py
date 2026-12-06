@@ -103,10 +103,7 @@ class SingleExecutionRunner:
     ) -> None:
         driver = self._driver_provider.create(target)
         runtime_session_id: str | None = None
-        heartbeat = asyncio.create_task(
-            self._lease_heartbeat.run_execution(lease),
-            name=f"heartbeat-{execution.id}",
-        )
+        heartbeat = self._lease_heartbeat.watch_execution(lease)
         failed_sequence: int | None = None
         # The Step whose result is not yet committed; another Worker can
         # take it over when this one stops.
@@ -230,7 +227,9 @@ class SingleExecutionRunner:
                         target_id=target.id,
                     )
                 except asyncio.CancelledError:
-                    if not self._step_executor.shutting_down:
+                    if not (
+                        self._step_executor.shutting_down or heartbeat.lost
+                    ):
                         # Keep files the interrupted cell wrote before the
                         # cancellation path tears down the session. On
                         # shutdown the next Worker registers them instead.
@@ -298,6 +297,13 @@ class SingleExecutionRunner:
                 driver, runtime_session_id, lease, target.id
             )
         except asyncio.CancelledError:
+            if heartbeat.lost:
+                # Another Worker owns the Execution, its session and its
+                # outcome: leave both alone and free this slot.
+                self._steps.log_lease_lost(lease)
+                if heartbeat.release():
+                    return
+                raise
             if await self._steps.hand_off_cancelled(lease, run_in_flight):
                 raise
             await self._finalizer.finalize(
@@ -391,6 +397,5 @@ class SingleExecutionRunner:
                 ),
             )
         finally:
-            heartbeat.cancel()
-            await asyncio.gather(heartbeat, return_exceptions=True)
+            await heartbeat.stop()
             await driver.close()

@@ -103,10 +103,7 @@ class MultiExecutionRunner:
         handover: StepHandover | None = None,
     ) -> None:
         driver = self._driver_provider.create(target)
-        heartbeat = asyncio.create_task(
-            self._lease_heartbeat.run_execution(lease),
-            name=f"heartbeat-{execution.id}",
-        )
+        heartbeat = self._lease_heartbeat.watch_execution(lease)
         runtime_session_id = execution.runtime_session_id
         # The Step whose result is not yet committed; another Worker can
         # take it over when this one stops.
@@ -223,7 +220,9 @@ class MultiExecutionRunner:
                         target_id=target.id,
                     )
                 except asyncio.CancelledError:
-                    if not self._step_executor.shutting_down:
+                    if not (
+                        self._step_executor.shutting_down or heartbeat.lost
+                    ):
                         # On shutdown the next Worker registers these.
                         await self._steps.register_incomplete(
                             driver,
@@ -328,6 +327,13 @@ class MultiExecutionRunner:
                 OperationStatus.SUCCEEDED,
             )
         except asyncio.CancelledError:
+            if heartbeat.lost:
+                # Another Worker owns the Execution, its session and its
+                # outcome: leave both alone and free this slot.
+                self._steps.log_lease_lost(lease)
+                if heartbeat.release():
+                    return
+                raise
             if await self._steps.hand_off_cancelled(lease, run_in_flight):
                 raise
             await self._finalizer.finalize(
@@ -382,6 +388,5 @@ class MultiExecutionRunner:
                 ),
             )
         finally:
-            heartbeat.cancel()
-            await asyncio.gather(heartbeat, return_exceptions=True)
+            await heartbeat.stop()
             await driver.close()

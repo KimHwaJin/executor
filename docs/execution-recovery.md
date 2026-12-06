@@ -183,7 +183,11 @@ deadline, so a five-day cell is not cancelled by the 30-second REST timeout. Web
 still detects a broken connection, which becomes `RUNTIME_UNAVAILABLE`.
 
 The Executor heartbeat runs in a separate asynchronous task and continues to renew the PostgreSQL
-lease while `execute_cell` is waiting for Jupyter output.
+lease while `execute_cell` is waiting for Jupyter output. When a renewal finds the lease taken
+(typically after PostgreSQL was unreachable for longer than `EXECUTION_LEASE_SECONDS`), the job
+stops at once instead of following its Step to the end: it frees its dispatcher slot, writes
+nothing, and leaves the kernel, the handover and the outcome to the Worker that now owns the
+Execution.
 
 ## Verification
 

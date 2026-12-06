@@ -26,6 +26,60 @@ from executor_service.settings import Settings
 
 logger = logging.getLogger(__name__)
 
+# The message a job is cancelled with once its lease is lost. Cleanup code
+# that sees it leaves the database and the Runtime to the new owner.
+LEASE_LOST_CANCEL_MESSAGE = "execution lease lost"
+
+
+def cancelled_by_lost_lease(error: BaseException) -> bool:
+    return (
+        isinstance(error, asyncio.CancelledError)
+        and LEASE_LOST_CANCEL_MESSAGE in error.args
+    )
+
+
+class ExecutionLeaseWatch:
+    """Renews a job's lease and stops the job as soon as the lease is lost.
+
+    Without it a job keeps following its Step until it next writes, holding
+    a dispatcher slot for as long as the Step runs although another Worker
+    already owns the Execution.
+    """
+
+    def __init__(
+        self, heartbeat: "asyncio.Task[None]", owner: "asyncio.Task[object]"
+    ) -> None:
+        self._heartbeat = heartbeat
+        self._owner = owner
+        self._lost = False
+        heartbeat.add_done_callback(self._on_heartbeat_done)
+
+    @property
+    def lost(self) -> bool:
+        return self._lost
+
+    def _on_heartbeat_done(self, heartbeat: "asyncio.Task[None]") -> None:
+        if heartbeat.cancelled() or not isinstance(
+            heartbeat.exception(), ExecutionLeaseLostError
+        ):
+            return
+        self._lost = True
+        self._owner.cancel(LEASE_LOST_CANCEL_MESSAGE)
+
+    def release(self) -> bool:
+        """Withdraw this watch's cancellation of the job.
+
+        True when nothing else cancelled the job, which may then return
+        normally; False when, say, a shutdown also cancelled it.
+        """
+        return self._owner.uncancel() == 0
+
+    async def stop(self) -> None:
+        # Detach first: a lease lost from here on must not cancel cleanup.
+        self._heartbeat.remove_done_callback(self._on_heartbeat_done)
+        self._heartbeat.cancel()
+        await asyncio.gather(self._heartbeat, return_exceptions=True)
+
 
 class LeaseHeartbeatManager:
     """Validates and renews fenced execution and cancellation leases."""
@@ -66,6 +120,19 @@ class LeaseHeartbeatManager:
     async def assert_cancellation(self, lease: CancellationLease) -> None:
         async with self._session_factory() as session, session.begin():
             await require_active_cancellation_lease(session, lease)
+
+    def watch_execution(self, lease: ExecutionLease) -> ExecutionLeaseWatch:
+        """Renew ``lease`` in the background for the calling job."""
+        owner = asyncio.current_task()
+        if owner is None:
+            raise RuntimeError("A lease watch needs a running task.")
+        return ExecutionLeaseWatch(
+            asyncio.create_task(
+                self.run_execution(lease),
+                name=f"heartbeat-{lease.execution_id}",
+            ),
+            owner,
+        )
 
     async def run_execution(self, lease: ExecutionLease) -> None:
         await self._renew_until_lost(
