@@ -168,6 +168,7 @@ class ExecutionWorker:
             self._dispatcher,
             self._runner,
             self._cancellation,
+            target_selector=self._target_selector,
             worker_id=self._worker_id,
             max_active_jobs=settings.execution_worker_max_active,
         )
