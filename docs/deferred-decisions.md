@@ -308,11 +308,30 @@ deletes, corrupts, or replaces after materialization.
 
 ## DD-008: Execution deletion with independently retained Artifacts
 
-- Status: DEFERRED
+- Status: PARTLY DECIDED
 - Area: Execution lifecycle, Artifact ownership, history and file retention
 - Deferred on: 2026-09-06
+- Partly decided on: 2026-12-06
 - Resume when: product requirements for deletion and retained Artifact discovery
   have been collected and approved
+
+### Current decision
+
+An operator-requested purge now exists: `POST /api/v1/maintenance/execution-purges`
+(admin keys only), described in
+[Executor maintenance](executor-maintenance.md#purging-finished-executions).
+
+- It takes only finished Executions, selected by tenant, user, project, session,
+  Execution ID, finish time or status, in bounded batches with a dry run.
+- `RECORDS` deletes Steps, Step attempts, diagnostics, events and stored Step results,
+  and marks the Execution `records_purged_at`. The Execution row, its Attempts and
+  Operations, and its Artifacts stay, so Artifacts remain listed and downloadable.
+- `ARTIFACTS` deletes Artifact files and marks the rows `DELETED`; `ALL` removes the
+  Execution, its workspace and every record.
+- Nothing is purged automatically.
+
+The questions below that this does not answer stay open: user-facing deletion, a
+retention schedule, and Artifacts managed independently of their Execution.
 
 ### Context
 
@@ -343,9 +362,9 @@ must be addressed before deleting history while retaining usable Artifacts.
 
 ### Explicitly excluded until resumed
 
-- No Execution DELETE/purge API, soft-delete fields or background cleanup.
+- No user-facing Execution DELETE API and no background or scheduled cleanup; the
+  operator purge above is the only deletion path.
 - No Artifact ownership/schema refactoring based only on this discussion.
-- No deletion of existing Execution rows, events, Artifacts or storage files.
 - Previously discussed endpoints and provenance fields remain proposals.
 
 ## DD-009: Execution timing metrics and timeout contract alignment
