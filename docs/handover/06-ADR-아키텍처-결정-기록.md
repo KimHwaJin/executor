@@ -84,7 +84,7 @@
 
 **결정.** `src/executor_service/infrastructure/execution_worker/worker.py`는 수명 파사드만 맡고, 수락(`src/executor_service/infrastructure/execution_worker/work_admission.py`), 슬롯(`src/executor_service/infrastructure/execution_worker/dispatcher.py`), claim(`src/executor_service/infrastructure/execution_worker/claiming.py`), 모드별 실행(`src/executor_service/infrastructure/execution_worker/single_runner.py`, `src/executor_service/infrastructure/execution_worker/multi_runner.py`), 공통 Step 처리(`src/executor_service/infrastructure/execution_worker/step_flow.py`), 결과 반영(`src/executor_service/infrastructure/execution_worker/step_executor.py`), 마감(`src/executor_service/infrastructure/execution_worker/run_finalizer.py`), 취소(`src/executor_service/infrastructure/execution_worker/cancellation.py`), 회수(`src/executor_service/infrastructure/execution_worker/lease_recovery.py`), 이벤트(`src/executor_service/infrastructure/execution_worker/event_writer/`)로 나눈다. 협력 객체는 파사드를 import하지 않는다. 믹스인, 호환 프록시, 범용 `utils.py`로 결합을 감추지 않는다.
 
-**결과.** 협력 객체 단위로 나뉘어 각 책임이 작다. 대신 실행 하나를 따라가려면 여러 파일을 넘나들어야 해서 [01 문서 9.1](01-소스코드-설명서.md#91-읽는-순서-반나절)의 읽는 순서를 둔다.
+**결과.** 협력 객체 단위로 나뉘어 각 책임이 작다. 대신 실행 하나를 따라가려면 여러 파일을 넘나들어야 해서 [01 문서 9.1](01-소스코드-설명서.md#91-읽는-순서)의 읽는 순서를 둔다.
 
 **근거.** 저장소 ADR-003, 공유 폴더 `notes/2026-12-06-작업이력.md` 3장.
 
