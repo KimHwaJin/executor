@@ -1,7 +1,8 @@
 # Execution failure and recovery
 
-PostgreSQL is the source of truth for recovery state. Redis Streams wakes workers, but a missing or
-duplicate wake-up does not decide an Execution outcome. Workers claim `QUEUED` rows transactionally,
+PostgreSQL is the source of truth for recovery state. Workers find work by reading PostgreSQL every
+second (and at once after a local commit); Redis carries only Agent-facing events and never decides
+an Execution outcome. Workers claim `QUEUED` rows transactionally,
 renew leases while a Jupyter cell is running, and reconcile expired leases.
 
 ## Failure classification

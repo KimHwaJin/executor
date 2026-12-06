@@ -7,13 +7,14 @@
 - `docs/deliverables/`: 제출용 산출물. `scripts/deliverables/build.py`로 생성한다.
 - `docs/history/`: 특정 날짜의 검증 기록과 검토 메모. 현재 동작의 기준이 아니다.
 
-처음 읽는다면 루트 [README](../README.md), [아키텍처 결정](architecture-decisions.md),
+처음 읽는다면 [코드 지도와 용어집](code-map.md), [아키텍처 결정](architecture-decisions.md),
 [실행 실패와 복구](execution-recovery.md) 순서를 권한다.
 
 ## 구조와 결정
 
 | 문서 | 내용 |
 |---|---|
+| [code-map.md](code-map.md) | 계층, 실행 한 건의 흐름, 영역별 시작점, 용어집 |
 | [architecture-decisions.md](architecture-decisions.md) | ADR. Runtime 플러그인, 드라이버 계약 등 |
 | [deferred-decisions.md](deferred-decisions.md) | 다른 팀 합의를 기다리며 미룬 결정 (`Status: DEFERRED`) |
 | [production-readiness.md](production-readiness.md) | 운영 전 남은 보강 항목 |
