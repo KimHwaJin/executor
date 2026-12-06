@@ -284,7 +284,7 @@ class ExecutionStepExecutor:
             )
 
     async def _mark_submitted(
-        self, lease: ExecutionLease, run: StepRun, instance_id: str | None
+        self, lease: ExecutionLease, run: StepRun, instance_id: str
     ) -> None:
         async with self._session_factory() as session, session.begin():
             execution, _attempt = await require_active_lease(session, lease)
@@ -293,9 +293,8 @@ class ExecutionStepExecutor:
                 .where(ExecutionStepRunORM.request_id == run.request_id)
                 .values(submitted_at=utc_now())
             )
-            # The first reported process is the one every later Step must
-            # run on. A waiting MULTI started before processes were
-            # reported adopts the first one it sees.
+            # The first Step's process is the one every later Step must
+            # run on.
             if execution.runtime_instance_id is None:
                 execution.runtime_instance_id = instance_id
 

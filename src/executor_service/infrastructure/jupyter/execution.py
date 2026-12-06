@@ -66,12 +66,8 @@ class JupyterKernelExecutor:
         request_id: UUID,
         code: str,
         expected_instance_id: str | None = None,
-    ) -> str | None:
-        """Submit code; return the kernel process it went to, if reported.
-
-        An extension older than process tracking ignores the expected
-        process and reports none, so the check is skipped there.
-        """
+    ) -> str:
+        """Submit code; return the kernel process it went to."""
         # Jupyter may still send the code after a lost response, so never
         # give up on a transport error: resubmitting the same request ID is
         # safe and tells whether it was accepted.
@@ -273,7 +269,7 @@ class _DamagedStartResponse(Exception):
     """A start answer that is neither an old nor a current extension's."""
 
 
-def _started_instance(response: httpx.Response) -> str | None:
+def _started_instance(response: httpx.Response) -> str:
     if response.status_code == 404:
         raise RuntimeSessionLostError(
             "Jupyter kernel was not found when submitting code."
@@ -288,16 +284,14 @@ def _started_instance(response: httpx.Response) -> str | None:
         raise RuntimeDriverError(
             "Jupyter rejected the execution request with a conflict."
         )
-    # Every extension answers {"created": bool}; one that tracks kernel
-    # processes adds instance_id. Anything else is damaged, not an older
-    # extension, and must not silently drop the Step's process baseline.
+    # The extension answers {"created": bool, "instance_id": str}, the first
+    # time and when the same request is resent. Anything else is damaged
+    # and must not silently drop the Step's process baseline.
     if body is None or not isinstance(body.get("created"), bool):
         raise _DamagedStartResponse("created is missing")
     instance_id = body.get("instance_id")
-    if instance_id is not None and (
-        not isinstance(instance_id, str) or not instance_id
-    ):
-        raise _DamagedStartResponse("instance_id is invalid")
+    if not isinstance(instance_id, str) or not instance_id:
+        raise _DamagedStartResponse("instance_id is missing")
     return instance_id
 
 

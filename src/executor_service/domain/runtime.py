@@ -370,12 +370,13 @@ class RuntimeDriver(RuntimeStorage, Protocol):
         request_id: UUID,
         code: str,
         expected_instance_id: str | None = None,
-    ) -> str | None:
+    ) -> str:
         """Submit code at most once per request ID; the Runtime records it.
 
-        Returns the kernel process the code went to, when the Runtime
-        reports one. With ``expected_instance_id`` the code is sent only to
-        that process: a restarted kernel raises RuntimeSessionLostError.
+        Returns the kernel process the code went to; a resent request
+        returns the same one. With ``expected_instance_id`` the code is sent
+        only to that process: a restarted kernel raises
+        RuntimeSessionLostError.
         """
         ...
 

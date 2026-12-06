@@ -60,10 +60,10 @@ class InMemoryRuntimeStorage:
         request_id: UUID,
         code: str,
         expected_instance_id: str | None = None,
-    ) -> str | None:
+    ) -> str:
         del session_id, expected_instance_id
         type(self).submitted.setdefault(request_id, code)
-        return None
+        return "in-memory-kernel-process"
 
     async def follow_execution(
         self,

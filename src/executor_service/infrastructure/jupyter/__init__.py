@@ -130,7 +130,7 @@ class JupyterRuntimeDriver:
         request_id: UUID,
         code: str,
         expected_instance_id: str | None = None,
-    ) -> str | None:
+    ) -> str:
         return await self._execution.start(
             session_id, request_id, code, expected_instance_id
         )

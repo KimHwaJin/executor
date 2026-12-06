@@ -591,7 +591,9 @@ async def test_start_execution_submits_once_per_request_id() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         requests.append(request)
         status = next(statuses)
-        return httpx.Response(status, json={"created": status == 201})
+        return httpx.Response(
+            status, json={"created": status == 201, "instance_id": "p1"}
+        )
 
     driver = JupyterRuntimeDriver("http://jupyter.invalid", "secret")
     await driver._client.aclose()
@@ -621,8 +623,7 @@ async def test_start_execution_runs_only_on_the_expected_kernel_process() -> (
     responses = iter(
         [
             httpx.Response(201, json={"created": True, "instance_id": "p1"}),
-            # An extension older than process tracking reports none.
-            httpx.Response(201, json={"created": True}),
+            httpx.Response(200, json={"created": False, "instance_id": "p1"}),
             httpx.Response(409, json={"code": "kernel_instance_changed"}),
             httpx.Response(409, json={"code": "something_else"}),
         ]
@@ -644,7 +645,7 @@ async def test_start_execution_runs_only_on_the_expected_kernel_process() -> (
         )
         assert (
             await driver.start_execution("kernel-1", _REQUEST_ID, "b", "p1")
-            is None
+            == "p1"
         )
         with pytest.raises(RuntimeSessionLostError, match="restarted"):
             await driver.start_execution("kernel-1", _REQUEST_ID, "c", "p1")
@@ -665,6 +666,10 @@ async def test_start_execution_runs_only_on_the_expected_kernel_process() -> (
         httpx.Response(201, json={}),
         httpx.Response(201, json=["created"]),
         httpx.Response(201, json={"created": True, "instance_id": 7}),
+        httpx.Response(201, json={"created": True}),
+        httpx.Response(201, json={"created": True, "instance_id": None}),
+        httpx.Response(201, json={"created": True, "instance_id": ""}),
+        httpx.Response(200, json={"created": False}),
     ],
 )
 async def test_damaged_start_response_is_asked_again_not_trusted(
@@ -734,7 +739,7 @@ async def test_start_execution_resubmits_after_a_lost_response(
         attempts += 1
         if attempts == 1:
             raise httpx.ReadTimeout("lost response", request=request)
-        return httpx.Response(200, json={"created": False})
+        return httpx.Response(200, json={"created": False, "instance_id": "p"})
 
     driver = JupyterRuntimeDriver("http://jupyter.invalid", "secret")
     await driver._client.aclose()

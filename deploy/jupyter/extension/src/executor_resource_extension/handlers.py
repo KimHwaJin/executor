@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 from datetime import UTC, datetime
 from functools import partial
@@ -185,9 +184,11 @@ class ExecutionStartHandler(APIHandler):
             self.set_status(409)
             self.finish({"code": "kernel_instance_changed"})
             return
-        instance_id = None
-        with contextlib.suppress(JournalNotFoundError):
+        try:
+            # The first answer and every resent one name the same process.
             instance_id = journals.instance_id(kernel_id, request_id)
+        except JournalNotFoundError as exc:
+            raise web.HTTPError(404, reason="Journal was not found.") from exc
         self.set_status(201 if created else 200)
         self.finish({"created": created, "instance_id": instance_id})
 

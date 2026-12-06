@@ -70,7 +70,7 @@ class RestartingKernel(InMemoryRuntimeStorage):
         request_id: UUID,
         code: str,
         expected_instance_id: str | None = None,
-    ) -> str | None:
+    ) -> str:
         if code == type(self).restart_before:
             type(self).process = "p2"
         type(self).expected.append(expected_instance_id)

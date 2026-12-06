@@ -1,7 +1,7 @@
 """Record the kernel process each Execution's Steps run on.
 
-Nullable: an Execution started before this column records the process of
-its next Step, and an older Jupyter extension reports none.
+Nullable: it is set by an Execution's first Step and cleared when a new
+kernel is reserved.
 
 Revision ID: 0021
 Revises: 0020

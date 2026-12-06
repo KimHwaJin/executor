@@ -50,8 +50,7 @@ class StepRun:
     request_id: UUID
     submitted: bool
     artifact_baseline: RuntimeStorageSnapshot
-    # The kernel process earlier Steps ran on; None before the first Step
-    # or when the Runtime does not report processes.
+    # The kernel process earlier Steps ran on; None before the first Step.
     kernel_instance_id: str | None = None
 
 

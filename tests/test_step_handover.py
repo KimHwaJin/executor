@@ -92,7 +92,7 @@ class JournalKernel(InMemoryRuntimeStorage):
         request_id: UUID,
         code: str,
         expected_instance_id: str | None = None,
-    ) -> str | None:
+    ) -> str:
         if request_id not in type(self).submitted:
             type(self).submissions.append(code)
         return await super().start_execution(
