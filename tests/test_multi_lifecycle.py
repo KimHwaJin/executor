@@ -80,6 +80,13 @@ from tests.runtime_storage_fake import (
 )
 
 
+class AnySession(frozenset[str]):
+    """A kernel list that holds every session."""
+
+    def __contains__(self, _item: object) -> bool:
+        return True
+
+
 class FakeJupyterGateway:
     session_exists_result = True
     deleted: ClassVar[list[str]] = []
@@ -93,6 +100,9 @@ class FakeJupyterGateway:
 
     async def session_exists(self, _runtime_session_id: str) -> bool:
         return self.session_exists_result
+
+    async def list_session_ids(self) -> frozenset[str]:
+        return AnySession() if self.session_exists_result else frozenset()
 
     async def interrupt_session(self, runtime_session_id: str) -> None:
         self.interrupted.append(runtime_session_id)
@@ -166,6 +176,9 @@ class RecordingMultiDriver(InMemoryRuntimeStorage):
     async def session_exists(self, session_id: str) -> bool:
         del session_id
         return True
+
+    async def list_session_ids(self) -> frozenset[str]:
+        return AnySession()
 
     async def run_code(
         self,

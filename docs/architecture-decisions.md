@@ -27,7 +27,8 @@ selection and claiming only match the same type.
 Every driver implements the `RuntimeDriver` protocol in `domain/runtime.py`:
 
 - Sessions: `start_session(profile, working_directory)`, `interrupt_session`, `abort_session`,
-  `delete_session`, `session_exists`. A session may be a kernel, a container or a sandbox.
+  `delete_session`, `session_exists`, `list_session_ids` (every live session in one call; the
+  waiting MULTI audit uses it once per Target). A session may be a kernel, a container or a sandbox.
 - Execution: `start_execution(session, request_id, code)` runs code at most once per request ID;
   `follow_execution` delivers its outputs in order and then the result; `release_execution`
   drops what the Runtime kept for it.

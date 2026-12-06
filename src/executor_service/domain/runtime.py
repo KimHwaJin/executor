@@ -337,6 +337,10 @@ class RuntimeDriver(RuntimeStorage, Protocol):
 
     async def session_exists(self, session_id: str) -> bool: ...
 
+    async def list_session_ids(self) -> frozenset[str]:
+        """Every session the Runtime holds now, read in one call."""
+        ...
+
     async def start_execution(
         self, session_id: str, request_id: UUID, code: str
     ) -> None:

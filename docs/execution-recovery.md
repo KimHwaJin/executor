@@ -37,6 +37,14 @@ Explicit retry is currently restricted to `SINGLE`. MULTI Tool failures return t
 `WAITING_FOR_OPERATION` and accept a correction Operation. MULTI Runtime-state loss remains
 non-retryable because a new kernel cannot reconstruct prior in-memory cell state safely.
 
+Waiting MULTI Executions are checked by one Pod every `EXECUTION_HEARTBEAT_SECONDS`, with no
+limit on how many wait. Deadlines (`operation_wait_expires_at`, `execution_expires_at`), a missing
+or disabled Target, and a missing session reference are settled from the database without a
+Runtime call. For the rest, each Target is asked once for its kernel list (`GET /api/kernels`),
+all Targets at the same time; a session absent from its Target's list fails
+`RUNTIME_SESSION_LOST`. A Target that does not answer leaves only its own sessions for the next
+pass, with a `MULTI_SESSION_PROBE` diagnostic on each.
+
 Step and Operation timeouts run a bounded Runtime abort workflow. Executor first records
 `runtime_abort_status=PENDING`, requests a driver-specific abort, and waits up to
 `RUNTIME_ABORT_TIMEOUT_SECONDS` for positive idle confirmation. Only `IDLE_CONFIRMED` permits

@@ -111,3 +111,13 @@ class JupyterSessionClient:
             allowed_statuses={200, 404},
         )
         return response.status_code == 200
+
+    async def list_ids(self) -> frozenset[str]:
+        """Every kernel the server runs now, in one request."""
+        response = await self._transport.request("GET", "/api/kernels")
+        try:
+            return frozenset(str(kernel["id"]) for kernel in response.json())
+        except (KeyError, TypeError, ValueError) as exc:
+            raise RuntimeDriverError(
+                "Jupyter kernel list response is invalid."
+            ) from exc

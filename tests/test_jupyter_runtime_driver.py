@@ -1071,3 +1071,44 @@ async def test_session_last_activity_reads_the_kernel_model() -> None:
 
     assert active == datetime(2026, 11, 24, 6, 0, 0, 123456, tzinfo=UTC)
     assert gone is None
+
+
+async def test_list_session_ids_reads_every_kernel_in_one_request() -> None:
+    requests: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append((request.method, request.url.path))
+        if request.url.path == "/api/kernels":
+            return httpx.Response(
+                200, json=[{"id": "kernel-1"}, {"id": "kernel-2"}]
+            )
+        return httpx.Response(200, json={"not": "a list"})
+
+    driver = JupyterRuntimeDriver("http://jupyter.invalid", "secret")
+    await driver._client.aclose()
+    driver._client = httpx.AsyncClient(
+        transport=httpx.MockTransport(handler),
+        base_url="http://jupyter.invalid",
+    )
+    try:
+        assert await driver.list_session_ids() == {"kernel-1", "kernel-2"}
+    finally:
+        await driver.close()
+
+    assert requests == [("GET", "/api/kernels")]
+
+
+async def test_list_session_ids_rejects_an_invalid_response() -> None:
+    driver = JupyterRuntimeDriver("http://jupyter.invalid", "secret")
+    await driver._client.aclose()
+    driver._client = httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda _request: httpx.Response(200, json=[{"name": "no id"}])
+        ),
+        base_url="http://jupyter.invalid",
+    )
+    try:
+        with pytest.raises(RuntimeDriverError):
+            await driver.list_session_ids()
+    finally:
+        await driver.close()

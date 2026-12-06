@@ -1,5 +1,8 @@
 """Audit and timeout handling for retained MULTI executions."""
 
+import asyncio
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from uuid import UUID
 
@@ -50,6 +53,18 @@ from executor_service.infrastructure.execution_worker.session_recovery import (
     RuntimeSessionRecovery,
 )
 
+WAITING_PAGE_SIZE = 500
+
+
+@dataclass(slots=True)
+class _TargetProbe:
+    """Waiting sessions on one Runtime Target, checked with one call."""
+
+    target: RuntimeTargetORM
+    sessions: list[tuple[str, RuntimeObservation]] = field(
+        default_factory=list
+    )
+
 
 class MultiLifecycleAuditor:
     """Applies Execution deadlines and verifies retained MULTI sessions.
@@ -82,43 +97,82 @@ class MultiLifecycleAuditor:
     async def audit(self) -> None:
         await self._fail_queue_timeouts()
         await self._request_expired_execution_cancellations()
+        await self._audit_waiting_executions()
+
+    async def _audit_waiting_executions(self) -> None:
+        """Check every waiting MULTI, asking each Runtime Target once.
+
+        Deadlines and a missing Target or session reference are settled
+        from the database first. The sessions left are grouped by Target,
+        and one kernel list per Target decides which still exist, so a slow
+        Target delays only its own sessions.
+        """
         now = utc_now()
-        async with self._session_factory() as session:
-            waiting = list(
-                await session.execute(
-                    select(ExecutionORM, RuntimeTargetORM)
-                    .outerjoin(
-                        RuntimeTargetORM,
-                        RuntimeTargetORM.id == ExecutionORM.runtime_target_id,
-                    )
-                    .where(
-                        ExecutionORM.operation_mode == OperationMode.MULTI,
-                        ExecutionORM.status
-                        == ExecutionStatus.WAITING_FOR_OPERATION,
-                    )
-                    .order_by(ExecutionORM.updated_at)
-                    .limit(200)
-                )
-            )
-        for execution, target in waiting:
+        probes: dict[UUID, _TargetProbe] = {}
+        async for execution, target in self._waiting_executions():
             observation = RuntimeObservation.capture(execution)
             try:
-                await self._audit_waiting(execution, target, observation, now)
-            except Exception as exc:
-                await self._session_recovery.diagnostics.record(
-                    observation,
-                    exc,
-                    phase="MULTI_AUDIT",
-                    category=DiagnosticCategory.EXECUTION,
+                settled = await self._settle_waiting(
+                    execution, target, observation, now
                 )
+            except Exception as exc:
+                await self._record(observation, exc, "MULTI_AUDIT")
+                continue
+            if settled or target is None:
+                continue
+            probe = probes.setdefault(target.id, _TargetProbe(target))
+            probe.sessions.append(
+                (str(execution.runtime_session_id), observation)
+            )
+        await asyncio.gather(
+            *(self._probe_target(probe) for probe in probes.values())
+        )
 
-    async def _audit_waiting(
+    async def _waiting_executions(
+        self,
+    ) -> AsyncIterator[tuple[ExecutionORM, RuntimeTargetORM | None]]:
+        """Every waiting MULTI, read in pages ordered by ID.
+
+        Paging by ID moves past an Execution whether or not settling it
+        succeeded, so a row that keeps failing cannot hold the audit.
+        """
+        after: UUID | None = None
+        while True:
+            statement = (
+                select(ExecutionORM, RuntimeTargetORM)
+                .outerjoin(
+                    RuntimeTargetORM,
+                    RuntimeTargetORM.id == ExecutionORM.runtime_target_id,
+                )
+                .where(
+                    ExecutionORM.operation_mode == OperationMode.MULTI,
+                    ExecutionORM.status
+                    == ExecutionStatus.WAITING_FOR_OPERATION,
+                )
+                .order_by(ExecutionORM.id)
+                .limit(WAITING_PAGE_SIZE)
+            )
+            if after is not None:
+                statement = statement.where(ExecutionORM.id > after)
+            async with self._session_factory() as session:
+                rows = [
+                    (row[0], row[1])
+                    for row in await session.execute(statement)
+                ]
+            for row in rows:
+                yield row
+            if len(rows) < WAITING_PAGE_SIZE:
+                return
+            after = rows[-1][0].id
+
+    async def _settle_waiting(
         self,
         execution: ExecutionORM,
         target: RuntimeTargetORM | None,
         observation: RuntimeObservation,
         now: datetime,
-    ) -> None:
+    ) -> bool:
+        """End what the stored row decides; False leaves a kernel to check."""
         if (
             execution.execution_expires_at is not None
             and execution.execution_expires_at <= now
@@ -126,7 +180,7 @@ class MultiLifecycleAuditor:
             await self._end_waiting_execution(
                 observation, FinalizedBy.MAX_RUNTIME
             )
-            return
+            return True
         if (
             execution.operation_wait_expires_at is not None
             and execution.operation_wait_expires_at <= now
@@ -134,37 +188,35 @@ class MultiLifecycleAuditor:
             await self._end_waiting_execution(
                 observation, FinalizedBy.WAIT_TIMEOUT
             )
-            return
+            return True
         if target is None or not target.enabled:
             await self._fail_waiting_execution(
                 observation,
                 FailureType.RUNTIME_UNAVAILABLE,
                 "The assigned Runtime Target is missing or disabled while waiting for the Agent.",
             )
-            return
+            return True
         if execution.runtime_session_id is None:
             await self._fail_waiting_execution(
                 observation,
                 FailureType.RUNTIME_SESSION_LOST,
                 "The retained MULTI Runtime session reference was lost.",
             )
-            return
+            return True
+        return False
+
+    async def _probe_target(self, probe: "_TargetProbe") -> None:
         driver: RuntimeDriver | None = None
         phase = "MULTI_DRIVER_CREATE"
         try:
-            driver = self._driver_provider.create(target)
+            driver = self._driver_provider.create(probe.target)
             phase = "MULTI_SESSION_PROBE"
-            session_exists = await driver.session_exists(
-                execution.runtime_session_id
-            )
+            live = await driver.list_session_ids()
         except Exception as exc:
-            # Keep the existing temporary-outage policy and original deadline.
-            await self._session_recovery.diagnostics.record(
-                observation,
-                exc,
-                phase=phase,
-                category=DiagnosticCategory.EXECUTION,
-            )
+            # Keep the existing temporary-outage policy and original
+            # deadlines: each session waits for the next audit.
+            for _, observation in probe.sessions:
+                await self._record(observation, exc, phase)
             return
         finally:
             if driver is not None:
@@ -172,17 +224,32 @@ class MultiLifecycleAuditor:
                     await driver.close()
                 except Exception as exc:
                     await self._session_recovery.diagnostics.record(
-                        observation,
+                        probe.sessions[0][1],
                         exc,
                         phase="MULTI_DRIVER_CLOSE",
                         category=DiagnosticCategory.CLEANUP,
                     )
-        if not session_exists:
-            await self._fail_waiting_execution(
-                observation,
-                FailureType.RUNTIME_SESSION_LOST,
-                "The retained MULTI Runtime session no longer exists.",
-            )
+        for session_id, observation in probe.sessions:
+            if session_id in live:
+                continue
+            try:
+                await self._fail_waiting_execution(
+                    observation,
+                    FailureType.RUNTIME_SESSION_LOST,
+                    "The retained MULTI Runtime session no longer exists.",
+                )
+            except Exception as exc:
+                await self._record(observation, exc, "MULTI_AUDIT")
+
+    async def _record(
+        self, observation: RuntimeObservation, exc: Exception, phase: str
+    ) -> None:
+        await self._session_recovery.diagnostics.record(
+            observation,
+            exc,
+            phase=phase,
+            category=DiagnosticCategory.EXECUTION,
+        )
 
     async def _fail_queue_timeouts(self) -> None:
         """Fail Executions that no Worker claimed within the queue timeout.

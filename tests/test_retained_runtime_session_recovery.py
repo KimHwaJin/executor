@@ -342,6 +342,9 @@ class MissingKernelGateway:
     async def session_exists(self, _runtime_session_id: str) -> bool:
         return False
 
+    async def list_session_ids(self) -> frozenset[str]:
+        return frozenset()
+
     async def interrupt_session(self, _runtime_session_id: str) -> None:
         pass
 
@@ -357,6 +360,9 @@ class UnavailableKernelGateway:
         pass
 
     async def session_exists(self, _runtime_session_id: str) -> bool:
+        raise RuntimeDriverError("temporary preflight outage")
+
+    async def list_session_ids(self) -> frozenset[str]:
         raise RuntimeDriverError("temporary preflight outage")
 
     async def close(self) -> None:

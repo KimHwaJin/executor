@@ -111,6 +111,9 @@ class JupyterRuntimeDriver:
     async def session_exists(self, session_id: str) -> bool:
         return await self._sessions.exists(session_id)
 
+    async def list_session_ids(self) -> frozenset[str]:
+        return await self._sessions.list_ids()
+
     async def start_execution(
         self, session_id: str, request_id: UUID, code: str
     ) -> None:
