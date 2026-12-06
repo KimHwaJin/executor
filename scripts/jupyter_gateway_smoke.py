@@ -56,10 +56,15 @@ async def main() -> None:
             "3102311": ((3, 10, 11), []),
         }
         for profile, (version, imports) in probes.items():
-            runtime_session_id = await gateway.start_session(
-                profile, relative_path
-            )
+            runtime_session_id = await gateway.reserve_session()
             runtime_session_ids.append(runtime_session_id)
+            await gateway.start_reserved_session(
+                runtime_session_id, profile, relative_path
+            )
+            # Replay an activation whose first acknowledgement may have been lost.
+            await gateway.start_reserved_session(
+                runtime_session_id, profile, relative_path
+            )
             code = (
                 "import importlib, json, sys\n"
                 f"modules = {imports!r}\n"

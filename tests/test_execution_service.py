@@ -298,6 +298,10 @@ async def _waiting_multi(
     return execution
 
 
+def _source_files(root: Path) -> list[Path]:
+    return list(root.rglob("sources/*.py"))
+
+
 def _during_snapshot(
     monkeypatch: pytest.MonkeyPatch,
     action: Callable[[], Awaitable[None]],
@@ -380,6 +384,7 @@ async def test_submit_repeated_while_its_sources_are_written_returns_one(
 async def test_operation_checks_the_state_again_after_its_sources_are_written(
     execution_service: ExecutionService,
     engine: AsyncEngine,
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     execution = await _waiting_multi(execution_service, engine, "raced")
@@ -408,6 +413,7 @@ async def test_operation_checks_the_state_again_after_its_sources_are_written(
     stored = await execution_service.get(execution.id)
     assert stored.status == ExecutionStatus.CANCEL_REQUESTED
     assert len(stored.steps) == 1
+    assert len(_source_files(tmp_path)) == 1
 
 
 async def test_submit_get_cancel_and_idempotency(
@@ -861,3 +867,32 @@ async def test_accepted_command_reports_its_commit_and_a_rejected_one_does_not(
 
     await service.submit(submit_command("wake-accepted"))
     assert commits == 1
+
+
+async def test_concurrent_duplicate_append_keeps_only_winning_sources(
+    execution_service, engine, monkeypatch, tmp_path
+):
+    execution = await _waiting_multi(
+        execution_service, engine, "duplicate-sources"
+    )
+    command = CreateOperationCommand(
+        execution_id=execution.id,
+        idempotency_key="duplicate-append",
+        expected_version=2,
+        steps=(StepSpec(sequence=1, code="answer = 42"),),
+    )
+
+    async def competing_append():
+        await execution_service.create_operation(command)
+
+    _during_snapshot(monkeypatch, competing_append)
+    result = await execution_service.create_operation_result(command)
+    assert len(result.execution.steps) == 1
+    assert result.execution.steps[0].code_hash
+    assert set(
+        path.relative_to(tmp_path).as_posix()
+        for path in _source_files(tmp_path)
+    ) == {
+        step.source_snapshot_path
+        for step in (await execution_service.get(execution.id)).steps
+    }

@@ -308,6 +308,17 @@ class RuntimeStorage(Protocol):
         ...
 
 
+@runtime_checkable
+class ReservableKernelDriver(Protocol):
+    """Reserve a cleanup address before launching the kernel process."""
+
+    async def reserve_session(self) -> str: ...
+    async def start_reserved_session(
+        self, session_id: str, profile: str, working_directory: str
+    ) -> None: ...
+
+
+@runtime_checkable
 class RuntimeDriver(RuntimeStorage, Protocol):
     async def close(self) -> None: ...
 

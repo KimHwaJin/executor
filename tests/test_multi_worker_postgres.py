@@ -464,7 +464,15 @@ AUDIT_TABLES = (
     "execution_artifacts",
     "outbox_events",
 )
+COLUMNS_FROM_0017_ON = (
+    ("execution_step_attempts", "peak_memory_bytes", "BIGINT"),
+    ("execution_step_attempts", "cpu_seconds", "DOUBLE PRECISION"),
+    ("executions", "records_purged_at", "TIMESTAMPTZ"),
+    ("executions", "purge_retry_at", "TIMESTAMPTZ"),
+    ("runtime_targets", "probe_generation", "UUID"),
+)
 COLUMNS_FROM_0013_ON = (
+    *COLUMNS_FROM_0017_ON,
     ("executions", "finalized_by", "VARCHAR(32)"),
     ("execution_operations", "failure_type", "VARCHAR(32)"),
     ("command_receipts", "scope", "VARCHAR(64) NOT NULL DEFAULT ''"),
@@ -506,7 +514,10 @@ async def _audit_type_checks(
 
 @asynccontextmanager
 async def _columns(
-    engine: AsyncEngine, columns: tuple[tuple[str, str, str], ...]
+    engine: AsyncEngine,
+    columns: tuple[tuple[str, str, str], ...],
+    *,
+    legacy_audit: bool = True,
 ) -> AsyncIterator[None]:
     """Let today's ORM write to an older schema that lacks ``columns``."""
     async with engine.begin() as connection:
@@ -516,7 +527,8 @@ async def _columns(
             await connection.execute(
                 text(f"ALTER TABLE {table} ADD COLUMN {column} {column_type}")
             )
-        await _audit_type_checks(connection, tables, enabled=False)
+        if legacy_audit:
+            await _audit_type_checks(connection, tables, enabled=False)
     try:
         yield
     finally:
@@ -525,7 +537,8 @@ async def _columns(
                 await connection.execute(
                     text(f"ALTER TABLE {table} DROP COLUMN {column}")
                 )
-            await _audit_type_checks(connection, tables, enabled=True)
+            if legacy_audit:
+                await _audit_type_checks(connection, tables, enabled=True)
 
 
 @asynccontextmanager
@@ -657,9 +670,12 @@ async def test_kernel_id_upgrade_renames_stored_started_runtime(
     config.attributes["database_url"] = url
     config.attributes["configure_logger"] = False
     await asyncio.to_thread(command.downgrade, config, "0015")
-    execution = await _service(postgres_engine, tmp_path).submit(
-        _command("before-kernel-id")
-    )
+    async with _columns(
+        postgres_engine, COLUMNS_FROM_0017_ON, legacy_audit=False
+    ):
+        execution = await _service(postgres_engine, tmp_path).submit(
+            _command("before-kernel-id")
+        )
     runtime = {
         "provider": "JUPYTER",
         "profile": "default",
@@ -2646,7 +2662,7 @@ async def test_current_baseline_repeated_upgrade_preserves_events(
             text("SELECT count(*) FROM event_retention_lease")
         )
 
-    assert revision == EXPECTED_SCHEMA_REVISION == "0019"
+    assert revision == EXPECTED_SCHEMA_REVISION == "0020"
     assert maintenance_count == retention_count == 1
     assert migrated_event is not None
     assert migrated_event.execution_id == execution.id
@@ -2687,7 +2703,7 @@ async def test_current_baseline_downgrade_and_recreate(
             text("SELECT singleton_key FROM event_retention_lease")
         )
     assert tables == set(Base.metadata.tables) | {"alembic_version"}
-    assert revision == EXPECTED_SCHEMA_REVISION == "0019"
+    assert revision == EXPECTED_SCHEMA_REVISION == "0020"
     assert admission == "ACTIVE"
     assert retention_key == "events"
 

@@ -29,6 +29,9 @@ from executor_service.infrastructure.materialized_artifacts.policy import (
     media_type,
     target_path,
 )
+from executor_service.infrastructure.runtime_storage import (
+    FleetRuntimeStorageAccess,
+)
 
 
 class MaterializedArtifactService:
@@ -90,7 +93,10 @@ class MaterializedArtifactService:
             destination = target_path(
                 execution.workspace_path, command.artifact_type, name
             )
-            file = await self._runtime_storage.write_text(
+            storage = self._runtime_storage
+            if isinstance(storage, FleetRuntimeStorageAccess):
+                storage = storage.using_session(session)
+            file = await storage.write_text(
                 execution.runtime_type,
                 execution.runtime_target_id,
                 destination,
@@ -99,7 +105,7 @@ class MaterializedArtifactService:
             )
             if command.append_to_notebook:
                 await append_notebook_markdown(
-                    self._runtime_storage,
+                    storage,
                     execution,
                     command.idempotency_key,
                     content,

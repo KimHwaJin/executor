@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import datetime
+from uuid import UUID
 
 from executor_service.domain.enums import RuntimeAbortStatus
 from executor_service.domain.runtime import (
@@ -13,9 +14,39 @@ from executor_service.infrastructure.jupyter.transport import (
 )
 
 
+def _reserved_id(value: str) -> bool:
+    try:
+        return UUID(value).version == 8
+    except ValueError:
+        return False
+
+
 class JupyterSessionClient:
     def __init__(self, transport: JupyterHttpTransport) -> None:
         self._transport = transport
+
+    async def reserve(self) -> str:
+        response = await self._transport.request(
+            "POST", "/executor/kernel-reservations"
+        )
+        try:
+            kernel_id = str(UUID(response.json()["id"]))
+            if not _reserved_id(kernel_id):
+                raise ValueError("Invalid reserved kernel ID")
+            return kernel_id
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            raise RuntimeDriverError(
+                "Invalid kernel reservation response."
+            ) from exc
+
+    async def start_reserved(
+        self, session_id: str, profile: str, path: str
+    ) -> None:
+        await self._transport.request(
+            "PUT",
+            f"/executor/kernel-reservations/{session_id}",
+            json={"name": profile, "path": path},
+        )
 
     async def start(self, profile: str, working_directory: str) -> str:
         response = await self._transport.request(
@@ -84,7 +115,9 @@ class JupyterSessionClient:
     async def delete(self, session_id: str) -> None:
         await self._transport.request(
             "DELETE",
-            f"/api/kernels/{session_id}",
+            f"/executor/kernel-reservations/{session_id}"
+            if _reserved_id(session_id)
+            else f"/api/kernels/{session_id}",
             allowed_statuses={204, 404},
         )
 
@@ -116,7 +149,15 @@ class JupyterSessionClient:
         """Every kernel the server runs now, in one request."""
         response = await self._transport.request("GET", "/api/kernels")
         try:
-            return frozenset(str(kernel["id"]) for kernel in response.json())
+            kernels = response.json()
+            if not isinstance(kernels, list) or not all(
+                isinstance(kernel, dict)
+                and isinstance(kernel.get("id"), str)
+                and kernel["id"].strip()
+                for kernel in kernels
+            ):
+                raise ValueError("Expected a list of kernel IDs.")
+            return frozenset(kernel["id"] for kernel in kernels)
         except (KeyError, TypeError, ValueError) as exc:
             raise RuntimeDriverError(
                 "Jupyter kernel list response is invalid."

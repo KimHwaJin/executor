@@ -33,8 +33,7 @@ logger = logging.getLogger(__name__)
 class WorkAdmissionProcessor:
     """Polls PostgreSQL, the source of truth, for work this Worker can take.
 
-    Cancellations need no Runtime capacity, so every one this Worker may
-    claim is dispatched; one still running under another Worker's lease is
+    Cancellations use a bounded admission lane. Work under another Worker's lease is
     left to that Worker. Released Steps and then new runs share the
     Worker's free slots, so a backlog or a scale-in costs each Pod a
     bounded number of claims per pass, and work spreads across replicas.
@@ -50,6 +49,7 @@ class WorkAdmissionProcessor:
         target_selector: RuntimeTargetSelector,
         worker_id: str,
         max_active_jobs: int,
+        max_cancellations: int = 4,
     ) -> None:
         self._session_factory = session_factory
         self._dispatcher = dispatcher
@@ -57,19 +57,14 @@ class WorkAdmissionProcessor:
         self._cancellation = cancellation
         self._target_selector = target_selector
         self._worker_id = worker_id
+        self._max_cancellations = max_cancellations
         self._max_active_jobs = max_active_jobs
         self._run_cursor: tuple[datetime, UUID] | None = None
         self._full = False
 
     async def reconcile(self) -> int:
+        cancellations = await self.dispatch_cancellations()
         async with self._session_factory() as session:
-            cancellations = await self._claimable_cancellations(session)
-            for execution_id in cancellations:
-                self._dispatcher.dispatch(
-                    execution_id,
-                    self._cancellation.cancel(execution_id),
-                    replace=True,
-                )
             free_slots = (
                 self._max_active_jobs - self._dispatcher.active_job_count
             )
@@ -99,14 +94,40 @@ class WorkAdmissionProcessor:
             )
         return len(cancellations) + len(handovers) + len(runs)
 
+    async def dispatch_cancellations(self) -> list[UUID]:
+        active = self._dispatcher.cancellation_ids
+        available = self._max_cancellations - len(active)
+        if available <= 0:
+            return []
+        async with self._session_factory() as session:
+            candidates = await self._claimable_cancellations(
+                session, active, available
+            )
+        dispatched = []
+        for execution_id in candidates:
+            # A deadline audit may have dispatched while the query awaited I/O.
+            active = self._dispatcher.cancellation_ids
+            if len(active) >= self._max_cancellations:
+                break
+            if execution_id not in active:
+                self._dispatcher.dispatch(
+                    execution_id,
+                    self._cancellation.cancel(execution_id),
+                    replace=True,
+                )
+                dispatched.append(execution_id)
+        return dispatched
+
     async def _claimable_cancellations(
-        self, session: AsyncSession
+        self, session: AsyncSession, active: set[UUID], limit: int
     ) -> list[UUID]:
         now = utc_now()
         return list(
             await session.scalars(
-                select(ExecutionORM.id).where(
+                select(ExecutionORM.id)
+                .where(
                     ExecutionORM.status == ExecutionStatus.CANCEL_REQUESTED,
+                    ExecutionORM.id.not_in(active),
                     _free_or_mine(
                         ExecutionORM.lease_owner,
                         ExecutionORM.lease_expires_at,
@@ -120,6 +141,8 @@ class WorkAdmissionProcessor:
                         now,
                     ),
                 )
+                .order_by(ExecutionORM.updated_at, ExecutionORM.id)
+                .limit(limit)
             )
         )
 

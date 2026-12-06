@@ -1098,12 +1098,15 @@ async def test_list_session_ids_reads_every_kernel_in_one_request() -> None:
     assert requests == [("GET", "/api/kernels")]
 
 
-async def test_list_session_ids_rejects_an_invalid_response() -> None:
+@pytest.mark.parametrize(
+    "payload", [{}, "", [{"name": "no id"}], [{"id": None}], [{"id": ""}]]
+)
+async def test_list_session_ids_rejects_an_invalid_response(payload) -> None:
     driver = JupyterRuntimeDriver("http://jupyter.invalid", "secret")
     await driver._client.aclose()
     driver._client = httpx.AsyncClient(
         transport=httpx.MockTransport(
-            lambda _request: httpx.Response(200, json=[{"name": "no id"}])
+            lambda _request: httpx.Response(200, json=payload)
         ),
         base_url="http://jupyter.invalid",
     )

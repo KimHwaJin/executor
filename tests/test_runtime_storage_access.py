@@ -336,3 +336,28 @@ async def test_runtime_storage_reports_all_target_failures(
             "shared/execution.ipynb",
             runtime_pool=RuntimePool.INTERACTIVE,
         )
+
+
+async def test_bound_storage_uses_only_callers_connection(engine, monkeypatch):
+    from unittest.mock import Mock
+
+    target = await _target(
+        engine,
+        name="bound",
+        endpoint="http://bound",
+        pool=RuntimePool.INTERACTIVE,
+    )
+    access = _access(engine, DriverFactory({"http://bound": {}}))
+    monkeypatch.setattr(
+        access,
+        "_session_factory",
+        Mock(side_effect=AssertionError("nested checkout")),
+    )
+    async with create_session_factory(engine)() as session, session.begin():
+        for operation in ("text_write", "read", "notebook_write"):
+            await _storage_operation(
+                access.using_session(session),
+                operation,
+                RuntimePool.INTERACTIVE,
+                target,
+            )

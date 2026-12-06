@@ -1,5 +1,12 @@
 # Kubernetes deployment (Deployment-only settings)
 
+For schema revision `0020`, roll out the Jupyter runtime image containing
+`/executor/kernel-reservations` to every target before rolling out Executor.
+The new Worker records a reservation in PostgreSQL before starting its kernel.
+Older Workers can continue to use the standard Jupyter kernel API during rollout.
+When rolling back, drain the new Workers and finish cleanup of reserved kernels
+before reverting the runtime image.
+
 This directory contains a production-oriented Executor deployment baseline. It intentionally does
 not deploy PostgreSQL, Redis, Jupyter, Phoenix, an Ingress, or a PVC. Those are platform-owned
 resources in the target environment.

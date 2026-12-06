@@ -165,3 +165,57 @@ async def test_registry_rejects_unexpected_driver_connection_fields(
                 pool=RuntimePool.INTERACTIVE,
             )
         )
+
+
+async def test_older_probe_finishing_last_preserves_newer_result(
+    engine, monkeypatch
+):
+    import asyncio
+    from unittest.mock import AsyncMock, Mock
+
+    from executor_service.domain.models import utc_now
+    from tests.test_runtime_storage_access import _target
+
+    factory = create_session_factory(engine)
+    registry = RuntimeTargetRegistry(factory, Settings())
+    target_id = await _target(
+        engine,
+        name="race",
+        endpoint="http://race",
+        pool=RuntimePool.INTERACTIVE,
+    )
+    probing = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_status():
+        probing.set()
+        await release.wait()
+        raise OSError("stale failure")
+
+    old = AsyncMock()
+    old.status.side_effect = slow_status
+    new = AsyncMock()
+    new.status.return_value = {"active_session_count": 5}
+    new.supported_profiles.return_value = ["default"]
+    observed = []
+
+    async def resources():
+        observed.append(utc_now())
+        raise OSError("resource probe failed")
+
+    new.resource_status.side_effect = resources
+    monkeypatch.setattr(
+        registry._prober._driver_factory,
+        "create",
+        Mock(side_effect=[old, new]),
+    )
+    task = asyncio.create_task(registry.probe(target_id))
+    await probing.wait()
+    try:
+        recent = await registry.probe(target_id)
+    finally:
+        release.set()
+    delayed = await task
+    assert recent.status == delayed.status == RuntimeTargetStatus.ACTIVE
+    assert delayed.active_session_count == 5
+    assert delayed.session_count_observed_at <= observed[0]

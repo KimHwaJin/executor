@@ -313,8 +313,15 @@ class SingleExecutionRunner:
             cells.sources,
         )
         if not resume:
+            job.runtime_session_id = await self._steps.reserve_session(
+                driver, lease
+            )
             job.runtime_session_id = await self._steps.start_session(
-                driver, execution, workspace, job.target.id
+                driver,
+                execution,
+                workspace,
+                job.target.id,
+                job.runtime_session_id,
             )
         if job.runtime_session_id is None:
             raise RuntimeError("Runtime session ID was not established.")

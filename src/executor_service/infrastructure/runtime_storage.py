@@ -2,7 +2,8 @@
 
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
+from copy import copy
 from uuid import UUID
 
 from sqlalchemy import case, select
@@ -49,7 +50,16 @@ class FleetRuntimeStorageAccess:
         driver_factory: RuntimeDriverFactory,
     ) -> None:
         self._session_factory = session_factory
+        self._bound_session: AsyncSession | None = None
         self._drivers = RuntimeDriverProvider(registry, driver_factory)
+
+    def using_session(
+        self, session: AsyncSession
+    ) -> "FleetRuntimeStorageAccess":
+        """Look up fallback targets on the connection already held by the caller."""
+        bound = copy(self)
+        bound._bound_session = session
+        return bound
 
     async def read_notebook(
         self,
@@ -213,7 +223,11 @@ class FleetRuntimeStorageAccess:
         preferred = case(
             (RuntimeTargetORM.id == preferred_target_id, 0), else_=1
         )
-        async with self._session_factory() as session:
+        async with (
+            nullcontext(self._bound_session)
+            if self._bound_session is not None
+            else self._session_factory()
+        ) as session:
             return list(
                 await session.scalars(
                     select(RuntimeTargetORM)

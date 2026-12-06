@@ -270,8 +270,15 @@ class MultiExecutionRunner:
             job.driver, job.execution, workspace, job.target.id
         )
         if job.runtime_session_id is None:
+            job.runtime_session_id = await self._steps.reserve_session(
+                job.driver, job.lease
+            )
             job.runtime_session_id = await self._steps.start_session(
-                job.driver, job.execution, workspace, job.target.id
+                job.driver,
+                job.execution,
+                workspace,
+                job.target.id,
+                job.runtime_session_id,
             )
         await self._step_executor.record_runtime_session(
             job.lease,

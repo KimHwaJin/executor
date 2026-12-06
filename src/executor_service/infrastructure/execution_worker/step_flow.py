@@ -17,6 +17,7 @@ from executor_service.domain.results import (
 )
 from executor_service.domain.runtime import (
     ExecutionCompletionError,
+    ReservableKernelDriver,
     RuntimeDriver,
     RuntimeStorageSnapshot,
 )
@@ -108,14 +109,40 @@ class StepFlow:
             target_id=target_id,
         )
 
+    async def reserve_session(
+        self, driver: RuntimeDriver, lease: ExecutionLease
+    ) -> str | None:
+        if isinstance(driver, ReservableKernelDriver):
+            session_id = await driver.reserve_session()
+            await self._step_executor.reserve_runtime_session(
+                lease, session_id
+            )
+            return session_id
+        return None
+
     async def start_session(
         self,
         driver: RuntimeDriver,
         execution: Execution,
         workspace: ExecutionWorkspace,
         target_id: UUID,
+        reserved_id: str | None,
     ) -> str:
         """Start a new kernel and return its runtime session ID."""
+        if reserved_id is not None and isinstance(
+            driver, ReservableKernelDriver
+        ):
+            await run_runtime_operation(
+                "executor.runtime.session.start",
+                driver.start_reserved_session(
+                    reserved_id,
+                    execution.runtime_profile,
+                    workspace.runtime_relative_path,
+                ),
+                execution_id=execution.id,
+                target_id=target_id,
+            )
+            return reserved_id
         return await run_runtime_operation(
             "executor.runtime.session.start",
             driver.start_session(

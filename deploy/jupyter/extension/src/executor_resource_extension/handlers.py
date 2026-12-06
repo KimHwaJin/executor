@@ -7,6 +7,7 @@ from functools import partial
 from typing import Any
 
 from jupyter_server.auth.decorator import (  # ty: ignore[unresolved-import]
+    authorized,
     ws_authenticated,
 )
 from jupyter_server.base.handlers import (  # ty: ignore[unresolved-import]
@@ -62,6 +63,55 @@ class ResourceStatusHandler(APIHandler):
                 "message": "Resource status collection failed.",
             }
         )
+
+
+class KernelReserveHandler(APIHandler):
+    auth_resource = "kernels"
+
+    @web.authenticated
+    @authorized(action="execute", resource="kernels")
+    async def post(self) -> None:
+        self.set_status(201)
+        self.finish(
+            {"id": self.settings["executor_kernel_reservations"].reserve()}
+        )
+
+
+class ReservedKernelHandler(APIHandler):
+    auth_resource = "kernels"
+
+    @web.authenticated
+    @authorized(action="execute", resource="kernels")
+    async def put(self, kernel_id: str) -> None:
+        payload = self.get_json_body()
+        if not isinstance(payload, dict) or not all(
+            isinstance(payload.get(field), str) and payload[field]
+            for field in ("name", "path")
+        ):
+            raise web.HTTPError(
+                400, reason="Kernel name and workspace are required."
+            )
+        try:
+            await self.settings["executor_kernel_reservations"].start(
+                self.kernel_manager,
+                kernel_id,
+                payload["name"],
+                payload["path"],
+            )
+        except KeyError as exc:
+            raise web.HTTPError(
+                404, reason="Kernel reservation expired."
+            ) from exc
+        self.finish({"id": kernel_id})
+
+    @web.authenticated
+    @authorized(action="write", resource="kernels")
+    async def delete(self, kernel_id: str) -> None:
+        await self.settings["executor_kernel_reservations"].delete(
+            self.kernel_manager, kernel_id
+        )
+        self.set_status(204)
+        self.finish()
 
 
 class KernelUsageHandler(APIHandler):

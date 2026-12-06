@@ -1,11 +1,12 @@
 """An Execution whose Target is unreachable at start goes back to the queue."""
 
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, ClassVar
 
 import httpx
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from executor_service.application.commands import (
@@ -25,6 +26,7 @@ from executor_service.domain.enums import (
     StepStatus,
     TriggerType,
 )
+from executor_service.domain.models import utc_now
 from executor_service.domain.runtime import (
     RuntimeDriverError,
     RuntimeExecutionResult,
@@ -335,3 +337,64 @@ async def test_transport_marks_connection_failure_unreachable() -> None:
             await transport.request("GET", "/api/status")
     finally:
         await transport.close()
+
+
+@pytest.mark.parametrize("mode", [OperationMode.SINGLE, OperationMode.MULTI])
+@pytest.mark.parametrize("worker_lost", [False, True])
+async def test_activation_failure_cleans_previously_recorded_session(
+    execution_service, engine, tmp_path, monkeypatch, mode, worker_lost
+) -> None:
+    factory = create_session_factory(engine)
+    async with factory() as session, session.begin():
+        session.add(_target("live", LIVE_ENDPOINT))
+    execution = await execution_service.submit(_command("lost-response", mode))
+    worker = _worker(engine, tmp_path, monkeypatch)
+    deleted = []
+
+    class WorkerTerminated(BaseException):
+        pass
+
+    class ReservingDriver(PartlyDeadDriver):
+        async def reserve_session(self):
+            return "reserved-kernel"
+
+        async def start_reserved_session(self, session_id, profile, path):
+            async with factory() as session:
+                row = await session.get(ExecutionORM, execution.id)
+                assert row is not None and row.runtime_session_id == session_id
+                attempt = await session.scalar(
+                    select(ExecutionAttemptORM).where(
+                        ExecutionAttemptORM.execution_id == execution.id
+                    )
+                )
+                assert (
+                    attempt is not None
+                    and attempt.runtime_session_id == session_id
+                )
+            if worker_lost:
+                raise WorkerTerminated
+            raise RuntimeUnreachableError("activation response lost")
+
+        async def delete_session(self, _runtime_session_id: str) -> None:
+            deleted.append(_runtime_session_id)
+
+    monkeypatch.setattr(
+        "executor_service.infrastructure.runtime_adapters.JupyterRuntimeDriver",
+        ReservingDriver,
+    )
+    if worker_lost:
+        with pytest.raises(WorkerTerminated):
+            await worker._runner.run(execution.id)
+        async with factory() as session, session.begin():
+            await session.execute(
+                update(ExecutionORM)
+                .where(ExecutionORM.id == execution.id)
+                .values(lease_expires_at=utc_now() - timedelta(seconds=1))
+            )
+        assert await worker._lease_recovery.recover() == 1
+    else:
+        await worker._runner.run(execution.id)
+    assert deleted == ["reserved-kernel"]
+    assert (
+        await execution_service.get(execution.id)
+    ).status == ExecutionStatus.FAILED

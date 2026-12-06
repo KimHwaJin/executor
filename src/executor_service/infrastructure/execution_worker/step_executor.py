@@ -117,6 +117,14 @@ class ExecutionStepExecutor:
                     f"{cell_count} cells."
                 )
 
+    async def reserve_runtime_session(
+        self, lease: ExecutionLease, session_id: str
+    ) -> None:
+        async with self._session_factory() as session, session.begin():
+            execution, attempt = await require_active_lease(session, lease)
+            execution.runtime_session_id = session_id
+            attempt.runtime_session_id = session_id
+
     async def record_runtime_session(
         self,
         lease: ExecutionLease,

@@ -317,6 +317,7 @@ class ExecutionORM(Base):
     )
     # When a purge removed the Steps, events and stored results and left
     # this row for the Artifacts that still point at it.
+    purge_retry_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     records_purged_at: Mapped[datetime | None] = mapped_column(
         UTCDateTime(), nullable=True
     )

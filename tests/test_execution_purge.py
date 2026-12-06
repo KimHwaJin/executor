@@ -8,6 +8,7 @@ from typing import Any, cast
 from uuid import UUID, uuid4
 
 import httpx
+import pytest
 import pytest_asyncio
 from sqlalchemy import func, select, update
 
@@ -19,6 +20,7 @@ from executor_service.domain.enums import (
     ExecutionStatus,
     OutboxStatus,
     RetryStrategy,
+    RuntimePool,
     RuntimeSessionCleanupStatus,
 )
 from executor_service.domain.models import utc_now
@@ -32,6 +34,9 @@ from executor_service.infrastructure.db.models import (
     ExecutionORM,
     ExecutionStepORM,
     OutboxEventORM,
+)
+from executor_service.infrastructure.event_retention import (
+    event_stream_tenant_ids,
 )
 from executor_service.infrastructure.result_storage.paths import (
     RESULT_DIRECTORY,
@@ -352,6 +357,7 @@ async def test_all_scope_removes_the_execution_and_its_workspace(
         assert await _count(container, table, execution_id) == 0
     missing = await client.get(f"/api/v1/executions/{execution_id}")
     assert missing.status_code == 404
+    assert await event_stream_tenant_ids(container.session_factory) == [TENANT]
 
 
 async def test_dry_run_counts_without_removing(purge_client: Fixture) -> None:
@@ -579,3 +585,63 @@ async def test_artifact_list_filters_and_pages_within_the_tenant(
     future = (utc_now() + timedelta(days=1)).isoformat().replace("+", "%2B")
     none = await client.get(f"/api/v1/artifacts?created_after={future}")
     assert none.json()["items"] == []
+
+
+@pytest.mark.parametrize("scope", ["ALL", "RECORDS"])
+async def test_failed_file_removal_keeps_records_and_progresses_with_limit_one(
+    purge_client: Fixture, monkeypatch: pytest.MonkeyPatch, scope: str
+) -> None:
+    import shutil
+
+    client, container, _ = purge_client
+    oldest = await _finished(client, container, days_ago=20)
+    other = await _finished(client, container)
+    blocked = _results(container, oldest)
+    remove = shutil.rmtree
+
+    def remove_unless_blocked(path):
+        if path == blocked:
+            raise PermissionError("read-only")
+        remove(path)
+
+    command = {"scope": scope, "tenant_id": TENANT, "limit": 1}
+    with monkeypatch.context() as patch:
+        patch.setattr(shutil, "rmtree", remove_unless_blocked)
+        failed = await client.post(PURGE_URL, json=command)
+        assert failed.json()["skipped"] == {"storage_unavailable": 1}
+        assert failed.json()["purged"] == 0
+        assert await _count(container, ExecutionStepORM, oldest) == 1
+        second = await client.post(PURGE_URL, json=command)
+        assert second.json()["purged"] == 1
+        assert not _results(container, other).exists()
+    assert (await client.post(PURGE_URL, json=command)).json()["purged"] == 1
+
+
+async def test_offline_batch_pool_does_not_block_interactive_purge(
+    purge_client: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, container, storage = purge_client
+    batch = await _finished(client, container, days_ago=30)
+    interactive = await _finished(client, container)
+    async with container.session_factory() as session, session.begin():
+        await session.execute(
+            update(ExecutionORM)
+            .where(ExecutionORM.id == batch)
+            .values(runtime_pool=RuntimePool.BATCH)
+        )
+    delete = storage.delete
+
+    async def delete_in_healthy_pool(kind, target, pool, **kwargs):
+        if pool == RuntimePool.BATCH:
+            raise RuntimeDriverError("Batch pool is unavailable.")
+        await delete(kind, target, pool, **kwargs)
+
+    monkeypatch.setattr(storage, "delete", delete_in_healthy_pool)
+    result = await client.post(
+        PURGE_URL, json={"scope": "ALL", "tenant_id": TENANT}
+    )
+    assert result.json()["purged"] == 1
+    assert result.json()["skipped"] == {"storage_unavailable": 1}
+    async with container.session_factory() as session:
+        assert await session.get(ExecutionORM, batch) is not None
+        assert await session.get(ExecutionORM, interactive) is None

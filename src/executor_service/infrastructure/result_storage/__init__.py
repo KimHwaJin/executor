@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import shutil
 from collections import OrderedDict
 from collections.abc import Sequence
 from pathlib import Path
@@ -141,6 +142,18 @@ class FilesystemExecutionResultStore:
                 self._sources.sync_directory, execution_id, operation_id
             )
         return references
+
+    async def discard_operation_sources(
+        self, execution_id: UUID, operation_id: UUID
+    ) -> None:
+        """Remove the private snapshots of an Operation known to have rolled back."""
+        directory = self._paths.resolve_relative(
+            self._paths.sources_relative(execution_id, operation_id)
+        )
+        try:
+            await asyncio.to_thread(shutil.rmtree, directory)
+        except FileNotFoundError:
+            pass
 
     async def read_source(
         self, reference: ExecutionSourceReference, *, cached: bool = False
