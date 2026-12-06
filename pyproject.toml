@@ -77,4 +77,6 @@ exclude = [
     "test_harness/agent",
     # Run with `uv run --with openpyxl --with python-docx`, outside the lockfile.
     "scripts/deliverables",
+    # Handover doc generator; reads SQLAlchemy constraint subclasses untyped.
+    "docs/handover/_tools",
 ]

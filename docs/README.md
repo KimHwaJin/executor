@@ -1,7 +1,9 @@
 # 문서 안내
 
-문서는 네 곳에 나뉘어 있다.
+문서는 다섯 곳에 나뉘어 있다.
 
+- `docs/handover/`: 인수인계 묶음(한국어). 소스코드 설명서, DB 설계서, 운영자·유지보수 가이드, SDD, ADR.
+  코드 리뷰나 인수인계는 [handover/README.md](handover/README.md)부터 읽는다.
 - `docs/`: Executor를 운영하고 유지보수하는 사람을 위한 현재 기준 문서.
 - `dev_docs/`: Agent와 프론트엔드 개발자를 위한 API, 이벤트 계약 문서.
 - `docs/deliverables/`: 제출용 산출물. `scripts/deliverables/build.py`로 생성한다.
