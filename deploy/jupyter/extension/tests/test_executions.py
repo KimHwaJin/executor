@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import threading
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -289,10 +290,11 @@ async def test_journal_left_by_an_earlier_server_reads_as_lost(
     restarted = _journals(tmp_path)
     entries = await _collect(restarted, request_id)
 
-    assert entries[-1]["state"] == "LOST"
-    assert "restarted" in entries[-1]["message"]
-    lines = (tmp_path / f"{request_id}.jsonl").read_text().splitlines()
-    assert json.loads(lines[-1])["state"] == "LOST"
+    [terminal] = [e for e in entries if e["type"] == "terminal"]
+    assert terminal["state"] == "LOST"
+    assert "restarted" in terminal["message"]
+    end = json.loads((tmp_path / f"{request_id}.end").read_text())
+    assert end == terminal
 
 
 async def test_journals_are_deleted_only_when_finished(
@@ -551,11 +553,13 @@ async def test_journal_write_failure_releases_followers(
     client = Client()
     journals = _journals(tmp_path)
     request_id = str(uuid4())
-    refused = {"a", "r+b"} if disk_refuses_the_end else {"a"}
     real_open = Path.open
 
     def failing_open(self: Path, mode: str = "r", *args: Any, **kw: Any):
-        if self.suffix == ".jsonl" and mode in refused:
+        refused = self.suffix == ".jsonl" and mode == "a"
+        if disk_refuses_the_end and self.suffix == ".end-partial":
+            refused = True
+        if refused:
             raise OSError("disk full")
         return real_open(self, mode, *args, **kw)
 
@@ -567,13 +571,17 @@ async def test_journal_write_failure_releases_followers(
         again = await _collect(journals, request_id)
     finally:
         monkeypatch.undo()
+    end_written = (tmp_path / f"{request_id}.end").exists()
+    restarted = await _collect(_journals(tmp_path), request_id)
 
-    assert entries[-1]["state"] == "LOST"
-    assert entries[-1]["seq"] == 1
-    assert [e for e in again if e["type"] == "terminal"] == [entries[-1]]
+    for seen in (entries, again, restarted):
+        [terminal] = [e for e in seen if e["type"] == "terminal"]
+        assert terminal["state"] == "LOST"
+        assert terminal["seq"] == 1
     assert client.stopped
     lines = (tmp_path / f"{request_id}.jsonl").read_text().splitlines()
-    assert len(lines) == (1 if disk_refuses_the_end else 2)
+    assert len(lines) == 1
+    assert end_written != disk_refuses_the_end
 
 
 async def test_cut_short_line_left_by_an_earlier_server_is_dropped(
@@ -591,14 +599,12 @@ async def test_cut_short_line_left_by_an_earlier_server_is_dropped(
 
     entries = await _collect(_journals(tmp_path), request_id)
 
-    assert [entry.get("seq") for entry in entries] == [1, 1, 2]
-    assert entries[-1]["state"] == "LOST"
-    lines = path.read_text().splitlines()
-    assert [json.loads(line).get("seq") for line in lines] == [None, 1, 2]
+    assert [entry.get("seq") for entry in entries] == [1, 2, 2]
+    assert entries[1]["state"] == "LOST"
 
 
 class _CloseFails:
-    """A journal handle whose close reports a disk error."""
+    """A file handle whose close reports a disk error."""
 
     def __init__(self, handle: Any) -> None:
         self._handle = handle
@@ -606,36 +612,50 @@ class _CloseFails:
     def __getattr__(self, name: str) -> Any:
         return getattr(self._handle, name)
 
+    def __enter__(self) -> Any:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
     def close(self) -> None:
         self._handle.close()
         raise OSError("close failed")
 
 
 @pytest.mark.parametrize("failing", ["fsync", "close"])
-@pytest.mark.parametrize("disk_keeps_the_line", [False, True])
-async def test_completion_the_disk_refuses_reads_as_lost(
+async def test_completion_the_disk_refuses_stays_lost_after_restart(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     failing: str,
-    disk_keeps_the_line: bool,
 ) -> None:
+    """Both the end and its LOST replacement fail to reach the disk."""
+
     client = Client()
     journals = _journals(tmp_path)
     request_id = str(uuid4())
     real_open = Path.open
+    real_replace = os.replace
 
     def journal_open(self: Path, mode: str = "r", *args: Any, **kw: Any):
-        if self.suffix == ".jsonl" and mode == "r+b" and disk_keeps_the_line:
-            raise OSError("disk full")
         handle = real_open(self, mode, *args, **kw)
-        if self.suffix == ".jsonl" and mode == "a" and failing == "close":
+        if self.suffix == ".end-partial" and failing == "close":
             return _CloseFails(handle)
         return handle
 
     def fsync(_fd: int) -> None:
         raise OSError("fsync failed")
 
+    def replace(source: Any, target: Any) -> None:
+        # The LOST written after the failure does not land either.
+        if Path(target).suffix == ".end":
+            raise OSError("disk full")
+        real_replace(source, target)
+
     monkeypatch.setattr(Path, "open", journal_open)
+    monkeypatch.setattr(
+        "executor_resource_extension.executions.os.replace", replace
+    )
     if failing == "fsync":
         monkeypatch.setattr(
             "executor_resource_extension.executions.os.fsync", fsync
@@ -648,9 +668,44 @@ async def test_completion_the_disk_refuses_reads_as_lost(
         again = await _collect(journals, request_id)
     finally:
         monkeypatch.undo()
+    restarted = await _collect(_journals(tmp_path), request_id)
 
-    for seen in (entries, again):
+    for seen in (entries, again, restarted):
         [terminal] = [e for e in seen if e["type"] == "terminal"]
         assert terminal["state"] == "LOST"
         assert terminal["seq"] == 3
     assert client.stopped
+
+
+async def test_end_is_written_off_the_event_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A slow fsync must not hold up other kernels on the server."""
+
+    client = Client()
+    journals = _journals(tmp_path)
+    request_id = str(uuid4())
+    release = threading.Event()
+    real_fsync = os.fsync
+
+    def slow_fsync(fd: int) -> None:
+        release.wait(5)
+        real_fsync(fd)
+
+    monkeypatch.setattr(
+        "executor_resource_extension.executions.os.fsync", slow_fsync
+    )
+    await journals.start(Manager(client), "kernel", request_id, "work()")
+    client.finish()
+    follower = asyncio.create_task(_collect(journals, request_id))
+    # The loop keeps running while the end waits for the disk, and no
+    # follower sees an end that is not on disk yet.
+    for _ in range(20):
+        await asyncio.sleep(0.01)
+    assert not follower.done()
+    assert not (tmp_path / f"{request_id}.end").exists()
+    release.set()
+    entries = await follower
+
+    [terminal] = [e for e in entries if e["type"] == "terminal"]
+    assert terminal["state"] == "COMPLETED"
