@@ -41,6 +41,9 @@ from executor_service.infrastructure.event_retention import (
 from executor_service.infrastructure.result_storage.paths import (
     RESULT_DIRECTORY,
 )
+from executor_service.infrastructure.runtime_storage import (
+    StoragePoolUnavailableError,
+)
 from executor_service.interfaces.http.app import create_app
 from executor_service.settings import AuthClient, Settings
 from tests.auth_keys import TEST_CLIENT, TEST_HEADERS
@@ -622,18 +625,21 @@ async def test_offline_batch_pool_does_not_block_interactive_purge(
 ) -> None:
     client, container, storage = purge_client
     batch = await _finished(client, container, days_ago=30)
+    batch2 = await _finished(client, container, days_ago=29)
     interactive = await _finished(client, container)
     async with container.session_factory() as session, session.begin():
         await session.execute(
             update(ExecutionORM)
-            .where(ExecutionORM.id == batch)
+            .where(ExecutionORM.id.in_([batch, batch2]))
             .values(runtime_pool=RuntimePool.BATCH)
         )
+    calls = []
     delete = storage.delete
 
     async def delete_in_healthy_pool(kind, target, pool, **kwargs):
+        calls.append(pool)
         if pool == RuntimePool.BATCH:
-            raise RuntimeDriverError("Batch pool is unavailable.")
+            raise StoragePoolUnavailableError("Batch pool is unavailable.")
         await delete(kind, target, pool, **kwargs)
 
     monkeypatch.setattr(storage, "delete", delete_in_healthy_pool)
@@ -641,7 +647,76 @@ async def test_offline_batch_pool_does_not_block_interactive_purge(
         PURGE_URL, json={"scope": "ALL", "tenant_id": TENANT}
     )
     assert result.json()["purged"] == 1
-    assert result.json()["skipped"] == {"storage_unavailable": 1}
+    assert result.json()["skipped"] == {"storage_unavailable": 2}
+    assert calls == [RuntimePool.BATCH, RuntimePool.INTERACTIVE]
     async with container.session_factory() as session:
         assert await session.get(ExecutionORM, batch) is not None
         assert await session.get(ExecutionORM, interactive) is None
+    monkeypatch.setattr(storage, "delete", delete)
+    recovered = await client.post(
+        PURGE_URL, json={"scope": "ALL", "tenant_id": TENANT}
+    )
+    assert recovered.json()["purged"] == 2
+
+
+@pytest.mark.parametrize("scope", ["ARTIFACTS", "RECORDS"])
+async def test_partial_purge_clears_previous_failure_on_success(
+    purge_client: Fixture, scope: str
+):
+    client, container, storage = purge_client
+    execution = await _finished(client, container)
+    storage.fail = True
+    failed = await client.post(
+        PURGE_URL, json={"scope": "ALL", "execution_id": str(execution)}
+    )
+    assert failed.json()["skipped"] == {"storage_unavailable": 1}
+    async with container.session_factory() as session:
+        row = await session.get(ExecutionORM, execution)
+        assert row is not None and row.purge_retry_at is not None
+    storage.fail = False
+    succeeded = await client.post(
+        PURGE_URL, json={"scope": scope, "execution_id": str(execution)}
+    )
+    assert succeeded.json()["purged"] == 1
+    async with container.session_factory() as session:
+        row = await session.get(ExecutionORM, execution)
+        assert row is not None and row.purge_retry_at is None
+
+
+@pytest.mark.parametrize("local_failure", [False, True])
+async def test_one_bad_workspace_does_not_skip_its_pool(
+    purge_client: Fixture, monkeypatch: pytest.MonkeyPatch, local_failure: bool
+) -> None:
+    import shutil
+
+    client, container, storage = purge_client
+    blocked = await _finished(client, container, days_ago=20)
+    other = await _finished(client, container)
+    if local_failure:
+        remove = shutil.rmtree
+
+        def remove_local(path):
+            if path == _results(container, blocked):
+                raise PermissionError("read-only directory")
+            remove(path)
+
+        monkeypatch.setattr(shutil, "rmtree", remove_local)
+    else:
+        delete = storage.delete
+
+        async def remove_remote(
+            kind, target, pool, *, files=None, workspace=None
+        ):
+            if workspace and workspace.endswith(str(blocked)):
+                raise RuntimeDriverError("invalid workspace")
+            await delete(kind, target, pool, files=files, workspace=workspace)
+
+        monkeypatch.setattr(storage, "delete", remove_remote)
+    result = await client.post(
+        PURGE_URL, json={"scope": "ALL", "tenant_id": TENANT}
+    )
+    assert result.json()["skipped"] == {"storage_unavailable": 1}
+    assert result.json()["purged"] == 1
+    async with container.session_factory() as session:
+        assert await session.get(ExecutionORM, blocked) is not None
+        assert await session.get(ExecutionORM, other) is None

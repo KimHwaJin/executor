@@ -7,7 +7,9 @@ from uuid import UUID
 from executor_service.domain.enums import RuntimeAbortStatus
 from executor_service.domain.runtime import (
     RuntimeAbortResult,
+    RuntimeConnectionFailedError,
     RuntimeDriverError,
+    RuntimeKernelNotStartedError,
 )
 from executor_service.infrastructure.jupyter.transport import (
     JupyterHttpTransport,
@@ -42,11 +44,32 @@ class JupyterSessionClient:
     async def start_reserved(
         self, session_id: str, profile: str, path: str
     ) -> None:
-        await self._transport.request(
-            "PUT",
-            f"/executor/kernel-reservations/{session_id}",
-            json={"name": profile, "path": path},
-        )
+        try:
+            response = await self._transport.request(
+                "PUT",
+                f"/executor/kernel-reservations/{session_id}",
+                json={"name": profile, "path": path},
+                allowed_statuses={404},
+            )
+        except RuntimeConnectionFailedError as exc:
+            raise RuntimeKernelNotStartedError(
+                "Could not connect to activate the kernel reservation."
+            ) from exc
+        if response.status_code == 404:
+            try:
+                body = response.json()
+            except ValueError:
+                body = None
+            if (
+                isinstance(body, dict)
+                and body.get("code") == "kernel_reservation_expired"
+            ):
+                raise RuntimeKernelNotStartedError(
+                    "Kernel reservation expired."
+                )
+            raise RuntimeDriverError(
+                "Kernel activation returned an unrecognized 404."
+            )
 
     async def start(self, profile: str, working_directory: str) -> str:
         response = await self._transport.request(

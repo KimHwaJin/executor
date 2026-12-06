@@ -37,7 +37,9 @@ from executor_service.domain.enums import (
     OutboxStatus,
     PurgeScope,
     RetryStrategy,
+    RuntimePool,
     RuntimeSessionCleanupStatus,
+    RuntimeType,
 )
 from executor_service.domain.models import utc_now
 from executor_service.domain.runtime import RuntimeDriverError
@@ -66,6 +68,7 @@ from executor_service.infrastructure.result_storage.paths import (
 )
 from executor_service.infrastructure.runtime_storage import (
     FleetRuntimeStorageAccess,
+    StoragePoolUnavailableError,
 )
 
 logger = logging.getLogger(__name__)
@@ -92,6 +95,9 @@ _REMAINING_TABLES = (
     ExecutionHandoverORM,
     ExecutionEventSequenceORM,
 )
+
+
+type StoragePools = set[tuple[RuntimeType, RuntimePool]]
 
 
 class ExecutionPurger:
@@ -132,11 +138,12 @@ class ExecutionPurger:
                     )
                 )
             )
+        unavailable_pools: StoragePools = set()
         purged = 0
         for execution_id in execution_ids:
             try:
                 purged += await self._purge_one(
-                    execution_id, command.scope, eligible
+                    execution_id, command.scope, eligible, unavailable_pools
                 )
             except (RuntimeDriverError, OSError) as exc:
                 logger.warning(
@@ -176,6 +183,7 @@ class ExecutionPurger:
         execution_id: UUID,
         scope: PurgeScope,
         eligible: ColumnElement[bool],
+        unavailable_pools: StoragePools,
     ) -> int:
         async with self._session_factory() as session, session.begin():
             # Checked again under the lock: a retry or a cleanup may have
@@ -191,10 +199,15 @@ class ExecutionPurger:
             # still matches and the next call finishes it; the other order
             # could leave files that nothing refers to.
             if scope == PurgeScope.ARTIFACTS:
-                await self._delete_artifact_files(session, execution)
+                await self._delete_artifact_files(
+                    session, execution, unavailable_pools
+                )
+                execution.purge_retry_at = None
                 return 1
             if scope == PurgeScope.ALL:
-                await self._delete_workspace(session, execution)
+                await self._delete_workspace(
+                    session, execution, unavailable_pools
+                )
             directory = self._results_root / str(execution.id)
             try:
                 await asyncio.to_thread(shutil.rmtree, directory)
@@ -207,6 +220,7 @@ class ExecutionPurger:
             await _delete_records(session, execution.id)
             if scope == PurgeScope.RECORDS:
                 execution.records_purged_at = utc_now()
+                execution.purge_retry_at = None
                 # Without its Steps the Execution cannot run again.
                 execution.retry_strategy = RetryStrategy.NOT_RETRYABLE
                 execution.retry_from_sequence = None
@@ -226,7 +240,10 @@ class ExecutionPurger:
             return 1
 
     async def _delete_artifact_files(
-        self, session: AsyncSession, execution: ExecutionORM
+        self,
+        session: AsyncSession,
+        execution: ExecutionORM,
+        unavailable_pools: StoragePools,
     ) -> None:
         artifacts = list(
             await session.scalars(
@@ -242,13 +259,9 @@ class ExecutionPurger:
             if artifact.relative_path is not None
             and _inside(artifact.relative_path, owner_path)
         ]
-        storage = self._storage_for(session)
         if paths:
-            await storage.delete(
-                execution.runtime_type,
-                execution.runtime_target_id,
-                execution.runtime_pool,
-                files=paths,
+            await self._delete_from_pool(
+                session, execution, unavailable_pools, files=paths
             )
         now = utc_now()
         for artifact in artifacts:
@@ -262,7 +275,10 @@ class ExecutionPurger:
         return storage
 
     async def _delete_workspace(
-        self, session: AsyncSession, execution: ExecutionORM
+        self,
+        session: AsyncSession,
+        execution: ExecutionORM,
+        unavailable_pools: StoragePools,
     ) -> None:
         workspace = execution.workspace_path
         # A stored path that is not this Execution's own folder is left
@@ -277,12 +293,35 @@ class ExecutionPurger:
             != ("executions", str(execution.id))
         ):
             return
-        await self._storage_for(session).delete(
-            execution.runtime_type,
-            execution.runtime_target_id,
-            execution.runtime_pool,
-            workspace=workspace,
+        await self._delete_from_pool(
+            session, execution, unavailable_pools, workspace=workspace
         )
+
+    async def _delete_from_pool(
+        self,
+        session: AsyncSession,
+        execution: ExecutionORM,
+        unavailable_pools: StoragePools,
+        *,
+        files: list[str] | None = None,
+        workspace: str | None = None,
+    ) -> None:
+        pool = (execution.runtime_type, execution.runtime_pool)
+        if pool in unavailable_pools:
+            raise StoragePoolUnavailableError(
+                "Pool already unavailable in this purge."
+            )
+        try:
+            await self._storage_for(session).delete(
+                execution.runtime_type,
+                execution.runtime_target_id,
+                execution.runtime_pool,
+                files=files,
+                workspace=workspace,
+            )
+        except StoragePoolUnavailableError:
+            unavailable_pools.add(pool)
+            raise
 
 
 def _matched(command: PurgeCommand) -> ColumnElement[bool]:

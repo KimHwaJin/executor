@@ -36,6 +36,9 @@ from executor_resource_extension.file_download import (
     OpenedFileDownload,
     open_download,
 )
+from executor_resource_extension.kernel_reservations import (
+    ReservationExpiredError,
+)
 from executor_resource_extension.kernel_usage import (
     kernel_pid,
     kernel_usages,
@@ -98,10 +101,10 @@ class ReservedKernelHandler(APIHandler):
                 payload["name"],
                 payload["path"],
             )
-        except KeyError as exc:
-            raise web.HTTPError(
-                404, reason="Kernel reservation expired."
-            ) from exc
+        except ReservationExpiredError:
+            self.set_status(404)
+            self.finish({"code": "kernel_reservation_expired"})
+            return
         self.finish({"id": kernel_id})
 
     @web.authenticated

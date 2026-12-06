@@ -19,7 +19,9 @@ from executor_service.domain.runtime import (
     ExecutionCompletionError,
     ReservableKernelDriver,
     RuntimeDriver,
+    RuntimeKernelNotStartedError,
     RuntimeStorageSnapshot,
+    RuntimeUnreachableError,
 )
 from executor_service.infrastructure.artifacts import ExecutionArtifactManager
 from executor_service.infrastructure.execution_leases import (
@@ -154,21 +156,47 @@ class StepFlow:
         )
 
     async def requeue_unstarted(
-        self, lease: ExecutionLease, target_id: UUID, error: Exception
+        self,
+        lease: ExecutionLease,
+        target_id: UUID,
+        driver: RuntimeDriver,
+        session_id: str | None,
+        error: Exception,
     ) -> bool:
         """Give an Execution whose kernel never started back to the queue.
 
         True when this job is done with it: requeued, or the lease is gone.
         """
+        if session_id is None:
+            if not isinstance(error, RuntimeUnreachableError):
+                return False
+        elif not isinstance(error, RuntimeKernelNotStartedError):
+            return False
         try:
-            return await self._claimer.requeue_unstarted(
+            requeued = await self._claimer.requeue_unstarted(
                 lease,
                 target_id,
                 f"{type(error).__name__}: Runtime session start failed",
+                reserved_id=session_id,
             )
         except ExecutionLeaseLostError:
             self.log_lease_lost(lease)
             return True
+        if requeued and session_id is not None:
+            # This ID is unique to the old attempt. An abandoned reservation
+            # expires without launching a kernel if deletion cannot finish.
+            try:
+                async with asyncio.timeout(
+                    self._settings.execution_shutdown_cleanup_seconds
+                ):
+                    await driver.delete_session(session_id)
+            except Exception as exc:
+                logger.warning(
+                    "Could not release unused reservation execution_id=%s error_type=%s",
+                    lease.execution_id,
+                    type(exc).__name__,
+                )
+        return requeued
 
     async def start(
         self,

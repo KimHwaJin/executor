@@ -10,6 +10,8 @@ from uuid import UUID
 import httpx
 
 from executor_service.domain.runtime import (
+    RuntimeCommunicationError,
+    RuntimeConnectionFailedError,
     RuntimeDriverError,
     RuntimeFileContent,
     RuntimeUnreachableError,
@@ -103,7 +105,7 @@ class JupyterHttpTransport:
             return response
         except httpx.HTTPStatusError as exc:
             error_type = (
-                RuntimeUnreachableError
+                RuntimeCommunicationError
                 if exc.response.status_code in GATEWAY_ERROR_STATUSES
                 else RuntimeDriverError
             )
@@ -114,7 +116,22 @@ class JupyterHttpTransport:
                 f"{_storage_error_reason(exc.response)}"
             ) from exc
         except httpx.RequestError as exc:
-            raise RuntimeUnreachableError(
+            if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
+                error_type = RuntimeConnectionFailedError
+            elif isinstance(
+                exc,
+                (
+                    httpx.NetworkError,
+                    httpx.ReadTimeout,
+                    httpx.WriteTimeout,
+                    httpx.RemoteProtocolError,
+                    httpx.ProxyError,
+                ),
+            ):
+                error_type = RuntimeCommunicationError
+            else:
+                error_type = RuntimeUnreachableError
+            raise error_type(
                 "Jupyter REST request failed: "
                 f"method={method.upper()} path={path} "
                 f"transport={type(exc).__name__}."

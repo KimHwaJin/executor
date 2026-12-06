@@ -15,6 +15,7 @@ from executor_service.domain.enums import (
     RuntimeType,
 )
 from executor_service.domain.runtime import (
+    RuntimeCommunicationError,
     RuntimeDriver,
     RuntimeDriverError,
     RuntimeDriverFactory,
@@ -33,6 +34,10 @@ from executor_service.infrastructure.runtime_registry import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+class StoragePoolUnavailableError(RuntimeDriverError):
+    """No target in the requested pool can be reached for storage."""
 
 
 class FleetRuntimeStorageAccess:
@@ -181,12 +186,15 @@ class FleetRuntimeStorageAccess:
     ) -> T:
         """Run one storage call on the first Target that completes it."""
         last_error: Exception | None = None
+        all_unreachable = True
         for target in await self._required_candidates(*scope):
             driver = self._drivers.create(target)
             try:
                 return await call(driver)
             except Exception as exc:
                 last_error = exc
+                if not isinstance(exc, RuntimeCommunicationError):
+                    all_unreachable = False
                 logger.warning(
                     "Runtime storage %s failed; trying another shared-storage"
                     " target runtime_target_id=%s",
@@ -195,9 +203,10 @@ class FleetRuntimeStorageAccess:
                 )
             finally:
                 await driver.close()
-        raise RuntimeDriverError(
-            f"All Runtime Targets failed to {action} shared storage."
-        ) from last_error
+        message = f"All Runtime Targets failed to {action} shared storage."
+        if all_unreachable:
+            raise StoragePoolUnavailableError(message) from last_error
+        raise RuntimeDriverError(message) from last_error
 
     async def _required_candidates(
         self,
@@ -209,7 +218,7 @@ class FleetRuntimeStorageAccess:
             runtime_type, preferred_target_id, runtime_pool
         )
         if not targets:
-            raise RuntimeDriverError(
+            raise StoragePoolUnavailableError(
                 "No healthy Runtime Target can access shared storage."
             )
         return targets

@@ -19,7 +19,6 @@ from executor_service.domain.runtime import (
     RuntimeDriver,
     RuntimeDriverError,
     RuntimeExecutionError,
-    RuntimeUnreachableError,
 )
 from executor_service.infrastructure.db.models import RuntimeTargetORM
 from executor_service.infrastructure.execution_leases import (
@@ -182,10 +181,8 @@ class SingleExecutionRunner:
         except ExecutionLeaseLostError:
             self._steps.log_lease_lost(lease)
         except Exception as exc:
-            if (
-                isinstance(exc, RuntimeUnreachableError)
-                and job.runtime_session_id is None
-                and await self._steps.requeue_unstarted(lease, target.id, exc)
+            if await self._steps.requeue_unstarted(
+                lease, target.id, driver, job.runtime_session_id, exc
             ):
                 # Nothing ran yet: another Target can start the Execution.
                 return

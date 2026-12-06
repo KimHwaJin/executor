@@ -5,6 +5,10 @@ from uuid import UUID, uuid4
 from weakref import WeakValueDictionary
 
 
+class ReservationExpiredError(Exception):
+    """No pending reservation or active kernel exists for this ID."""
+
+
 class KernelReservations:
     def __init__(self) -> None:
         self._pending: dict[str, asyncio.TimerHandle] = {}
@@ -29,7 +33,7 @@ class KernelReservations:
                 return
             timer = self._pending.pop(kernel_id, None)
             if timer is None:
-                raise KeyError(kernel_id)
+                raise ReservationExpiredError(kernel_id)
             timer.cancel()
             await manager.start_kernel(
                 kernel_id=kernel_id, kernel_name=profile, path=path

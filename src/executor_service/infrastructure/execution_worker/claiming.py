@@ -569,6 +569,8 @@ class ExecutionClaimer:
         lease: ExecutionLease,
         target_id: UUID,
         diagnostic: str,
+        *,
+        reserved_id: str | None = None,
     ) -> bool:
         """Queue again an Execution whose Target was unreachable at start.
 
@@ -580,6 +582,11 @@ class ExecutionClaimer:
         now = utc_now()
         async with self._session_factory() as session, session.begin():
             execution, attempt = await require_active_lease(session, lease)
+            if (
+                execution.runtime_session_id != reserved_id
+                or attempt.runtime_session_id != reserved_id
+            ):
+                return False
             target = await session.scalar(
                 select(RuntimeTargetORM)
                 .where(RuntimeTargetORM.id == target_id)
@@ -608,6 +615,8 @@ class ExecutionClaimer:
             execution.status = ExecutionStatus.QUEUED
             execution.error_message = START_REQUEUE_MESSAGE
             execution.failure_type = FailureType.RUNTIME_UNAVAILABLE
+            execution.runtime_session_id = None
+            attempt.runtime_session_id = None
             execution.runtime_target_id = None
             execution.lease_owner = None
             execution.lease_expires_at = None

@@ -49,6 +49,18 @@ class RuntimeUnreachableError(RuntimeDriverError):
     """The runtime did not answer: no connection, or a gateway error."""
 
 
+class RuntimeCommunicationError(RuntimeUnreachableError):
+    """A transport or gateway failure prevented a usable response."""
+
+
+class RuntimeConnectionFailedError(RuntimeCommunicationError):
+    """The connection failed before the request was sent."""
+
+
+class RuntimeKernelNotStartedError(RuntimeDriverError):
+    """Activation of a reserved kernel definitively did not start it."""
+
+
 class RuntimeSessionLostError(RuntimeDriverError):
     """The runtime process executing the request disappeared or restarted."""
 
