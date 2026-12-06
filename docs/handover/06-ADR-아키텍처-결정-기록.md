@@ -2,6 +2,8 @@
 
 기준: `main` `c30ed34` (2026-12-06). 설계 전체 그림은 [05. SDD](05-SDD-소프트웨어-설계서.md), 코드 위치는 [01. 소스코드 설명서](01-소스코드-설명서.md).
 
+파일 경로는 모두 저장소 루트 기준 전체 경로다(이름만 있는 `config.yml` 등은 루트 파일). 공유 폴더 문서는 공유 폴더 기준 경로로 적는다.
+
 ## 읽는 법
 
 - 결정 하나가 항목 하나다. 각 항목은 **상태 · 맥락 · 결정 · 검토한 대안 · 결과(얻은 것과 치른 것) · 근거**로 적는다.
@@ -80,7 +82,7 @@
 
 **맥락.** Worker가 하나의 큰 모듈이라 수락, claim, 실행, 취소, 회수, 이벤트가 뒤섞여 있었다.
 
-**결정.** `worker.py`는 수명 파사드만 맡고, 수락(`work_admission.py`), 슬롯(`dispatcher.py`), claim(`claiming.py`), 모드별 실행(`single_runner.py`, `multi_runner.py`), 공통 Step 처리(`step_flow.py`), 결과 반영(`step_executor.py`), 마감(`run_finalizer.py`), 취소(`cancellation.py`), 회수(`lease_recovery.py`), 이벤트(`event_writer/`)로 나눈다. 협력 객체는 파사드를 import하지 않는다. 믹스인, 호환 프록시, 범용 `utils.py`로 결합을 감추지 않는다.
+**결정.** `src/executor_service/infrastructure/execution_worker/worker.py`는 수명 파사드만 맡고, 수락(`src/executor_service/infrastructure/execution_worker/work_admission.py`), 슬롯(`src/executor_service/infrastructure/execution_worker/dispatcher.py`), claim(`src/executor_service/infrastructure/execution_worker/claiming.py`), 모드별 실행(`src/executor_service/infrastructure/execution_worker/single_runner.py`, `src/executor_service/infrastructure/execution_worker/multi_runner.py`), 공통 Step 처리(`src/executor_service/infrastructure/execution_worker/step_flow.py`), 결과 반영(`src/executor_service/infrastructure/execution_worker/step_executor.py`), 마감(`src/executor_service/infrastructure/execution_worker/run_finalizer.py`), 취소(`src/executor_service/infrastructure/execution_worker/cancellation.py`), 회수(`src/executor_service/infrastructure/execution_worker/lease_recovery.py`), 이벤트(`src/executor_service/infrastructure/execution_worker/event_writer/`)로 나눈다. 협력 객체는 파사드를 import하지 않는다. 믹스인, 호환 프록시, 범용 `utils.py`로 결합을 감추지 않는다.
 
 **결과.** 협력 객체 단위로 테스트한다. 대신 실행 하나를 따라가려면 여러 파일을 넘나들어야 해서 [01 문서 10.1](01-소스코드-설명서.md#101-읽는-순서-반나절)의 읽는 순서를 둔다.
 
@@ -97,13 +99,13 @@
 - 각 Pod의 Worker가 1초마다 DB를 폴링한다. 취소 → 인계 → `QUEUED`/`FINALIZING` 순, 빈 슬롯(`EXECUTION_WORKER_MAX_ACTIVE`)만큼만 가져간다. `(created_at, id)` 커서를 돌려 막힌 실행이 뒤를 굶기지 않게 한다. claim은 `FOR UPDATE SKIP LOCKED`와 fencing token이라 폴링이 겹쳐도 안전하다.
 - 같은 Pod에서 접수한 실행은 commit 직후 Worker를 바로 깨운다(지연 0). 다른 Pod는 폴링으로 1초 안에 찾는다.
 - 주기 작업(lease 회수, 보존 세션 정리, MULTI 감사, 정비 Run, Runtime health, 이벤트 보존)은 키별 lease 행(`event_retention_lease`)을 조건부 UPDATE로 잡은 Pod 하나만 돈다. 모든 작업은 겹쳐도 안전하게 짜고, 이 lease는 부하 절감용이다.
-- 상태 전이는 `domain/transitions.py` 표 하나로 검사한다.
+- 상태 전이는 `src/executor_service/domain/transitions.py` 표 하나로 검사한다.
 
 **검토한 대안.** Redis 작업 큐 유지(상태 중복, DLQ), PostgreSQL `LISTEN/NOTIFY`(연결을 계속 쥐어야 하고 놓친 알림은 결국 폴링 필요).
 
 **결과.** Redis가 실행 경로에서 빠졌다. Pod당 초당 인덱스 쿼리 1회와 최대 1초 시작 지연을 치른다(노트북 규모 작업에는 무시할 수준). Pod 수가 늘어도 주기 작업 부하는 늘지 않는다.
 
-**근거.** 저장소 ADR-004, `infrastructure/cluster_passes.py`, `work_admission.py`.
+**근거.** 저장소 ADR-004, `src/executor_service/infrastructure/cluster_passes.py`, `src/executor_service/infrastructure/execution_worker/work_admission.py`.
 
 <a id="adr-005"></a>
 ## ADR-005. Executor 자체 분산 추적을 없앤다
@@ -126,8 +128,8 @@
 **맥락.** 지금은 Jupyter뿐이지만 실행마다 컨테이너, 샌드박스 같은 Runtime이 필요해질 수 있다. Worker·API·DB가 Jupyter를 직접 알면 추가 비용이 크다.
 
 **결정.**
-- Runtime 종류에 관한 모든 것은 `infrastructure/runtime_adapters.py`의 어댑터 하나에 둔다(`ADAPTER_TYPES` 등록). 그 밖의 코드는 `RuntimeType`으로 분기하지 않는다.
-- 드라이버는 `domain/runtime.py`의 `RuntimeDriver` 계약을 구현한다(세션, 정확히 한 번 실행과 순서 있는 출력 추적, 자원 관측, 작업공간 파일).
+- Runtime 종류에 관한 모든 것은 `src/executor_service/infrastructure/runtime_adapters.py`의 어댑터 하나에 둔다(`ADAPTER_TYPES` 등록). 그 밖의 코드는 `RuntimeType`으로 분기하지 않는다.
+- 드라이버는 `src/executor_service/domain/runtime.py`의 `RuntimeDriver` 계약을 구현한다(세션, 정확히 한 번 실행과 순서 있는 출력 추적, 자원 관측, 작업공간 파일).
 - 핵심 계약 밖의 능력은 `RuntimeCapabilities`로 선언한다: `stateful_sessions`(없으면 MULTI 거절), `execution_journal`(없으면 인계 대신 실패·재시도), `durable_workspace`(Jupyter는 True, False 경로는 첫 사용처가 생길 때 구현).
 
 **결과.** 새 Runtime은 enum 값 + 드라이버 + 어댑터로 추가한다([01 문서 8.7](01-소스코드-설명서.md#87-runtime-종류-추가-jupyter-외)). 대신 계약이 Jupyter에서 출발해 넓은 편이다(작업공간 파일 메서드 등).
@@ -141,7 +143,7 @@
 
 **맥락.** 배포 플랫폼(내부 폐쇄망 SaaS k8s)은 멀티 컨테이너(사이드카)를 허용하지 않고, CPU 기반 HPA가 자동 적용된다. Worker를 별도 Deployment로 두면 HPA 정책과 배포 단위가 둘이 되고, API Pod만 늘고 Worker는 그대로인 상황이 생긴다.
 
-**결정.** Uvicorn 프로세스 하나의 이벤트 루프에 HTTP 처리, Worker, Outbox, 주기 작업을 함께 띄운다. 조립은 `container.py`, 수명은 FastAPI lifespan(`container.start()`/`stop()`). `RUNTIME_ENABLED=false`면 Worker 없이 API만 뜬다(테스트·특수 용도).
+**결정.** Uvicorn 프로세스 하나의 이벤트 루프에 HTTP 처리, Worker, Outbox, 주기 작업을 함께 띄운다. 조립은 `src/executor_service/container.py`, 수명은 FastAPI lifespan(`container.start()`/`stop()`). `RUNTIME_ENABLED=false`면 Worker 없이 API만 뜬다(테스트·특수 용도).
 
 **검토한 대안.** API Deployment와 Worker Deployment 분리(플랫폼 HPA·배포 정책과 안 맞음), 한 컨테이너 안 다중 프로세스(gunicorn 워커 여럿: Worker가 프로세스마다 생겨 슬롯·주기 작업 관리가 복잡).
 
@@ -170,7 +172,7 @@
 
 **결과.** 크래시 후 회수까지 최대 약 75초(lease 60초 + 회수 주기 15초) 진행이 멈춘 것처럼 보인다. 대신 중복 실행과 결과 혼입이 없다. 새 쓰기 경로는 반드시 fencing 검사를 거쳐야 한다(01 문서 7장 불변식 3).
 
-**근거.** `execution_leases.py`, `lease_heartbeat.py`, `lease_recovery.py`, `docs/execution-recovery.md`, `docs/production-readiness.md` PR-001.
+**근거.** `src/executor_service/infrastructure/execution_leases.py`, `src/executor_service/infrastructure/execution_worker/lease_heartbeat.py`, `src/executor_service/infrastructure/execution_worker/lease_recovery.py`, `docs/execution-recovery.md`, `docs/production-readiness.md` PR-001.
 
 <a id="adr-009"></a>
 ## ADR-009. 실행 출력은 Jupyter 쪽 저널에 남기고, Worker 교체는 저널 재생(인계)으로 한다
@@ -189,7 +191,7 @@
 
 **결과.** 스케일 인·롤링 업데이트에도 사용자 코드가 끊기지 않는다. 대신 Executor와 Jupyter 확장이 하나의 프로토콜로 묶여 함께 배포해야 한다. PR 49가 "같은 커널 프로세스에서만 이어 실행" 검사(`instance_id`)를 더한다.
 
-**근거.** 공유 폴더 `executor-review/reconnect-design.md`, `reconnect-side-effects.md`, 확장 `executions.py`, `execution_worker/handover.py`.
+**근거.** 공유 폴더 `executor-review/reconnect-design.md`, `executor-review/reconnect-side-effects.md`, 확장 `deploy/jupyter/extension/src/executor_resource_extension/executions.py`, `src/executor_service/infrastructure/execution_worker/handover.py`.
 
 <a id="adr-010"></a>
 ## ADR-010. 이벤트는 transactional outbox로, 테넌트별 Redis Stream에 발행한다
@@ -199,8 +201,8 @@
 **맥락.** Agent는 진행 이벤트로 다음 판단을 한다. 상태는 바뀌었는데 이벤트가 사라지거나, 이벤트는 갔는데 상태가 롤백되면 안 된다. Redis 장애가 실행을 멈춰서도 안 된다. 테넌트가 여럿이다.
 
 **결정.**
-- 상태 변경 트랜잭션 안에서 `execution_events`(조회용 이력)와 `outbox_events`(발행 대기)를 함께 쓴다(`event_writer/persistence.py`).
-- 발행기(`outbox.py`)가 0.5초마다 `SKIP LOCKED`로 가져가 `executor.events.{tenant}`에 XADD한다. 실행 하나 안에서 순서를 지키고(앞선 PENDING이 있으면 보류), 실패는 2·4·8…60초로 재시도한다.
+- 상태 변경 트랜잭션 안에서 `execution_events`(조회용 이력)와 `outbox_events`(발행 대기)를 함께 쓴다(`src/executor_service/infrastructure/execution_worker/event_writer/persistence.py`).
+- 발행기(`src/executor_service/infrastructure/outbox.py`)가 0.5초마다 `SKIP LOCKED`로 가져가 `executor.events.{tenant}`에 XADD한다. 실행 하나 안에서 순서를 지키고(앞선 PENDING이 있으면 보류), 실패는 2·4·8…60초로 재시도한다.
 - 전달 보장은 at-least-once. 소비자는 `event_id` 또는 `(execution_id, event_sequence)`로 중복을 거른다.
 - Redis 보존 7일, DB 이벤트 90일, 발행된 Outbox 7일.
 
@@ -240,11 +242,11 @@
 - 코드를 보내기 전 Target 연결이 실패하면 실행을 `QUEUED`로 되돌리고 Target을 즉시 OFFLINE으로 표시한다(실행당 최대 2회).
 - MULTI 대기와 보존 세션 재시도는 원래 Target·커널에 고정한다.
 
-**검토한 대안.** 예약률 최소 선택(메모리 큰 작업이 몰림), 커널별 메모리 상한(`RLIMIT_DATA` 런처: 공유 폴더 `memory-isolation.md`에서 검토했으나 미적용), 사용자별 동시 실행 쿼터(미적용).
+**검토한 대안.** 예약률 최소 선택(메모리 큰 작업이 몰림), 커널별 메모리 상한(`RLIMIT_DATA` 런처: 공유 폴더 `executor-review/memory-isolation.md`에서 검토했으나 미적용), 사용자별 동시 실행 쿼터(미적용).
 
 **결과.** 용량이 찼을 때 Executor CPU가 오르지 않아 HPA가 엉뚱하게 반응하지 않는다. Executor Pod를 늘려도 Runtime 용량 부족은 풀리지 않는다는 점을 운영자가 알아야 한다. 이미 돌고 있는 커널이 커지는 것은 막지 못한다.
 
-**근거.** 공유 폴더 `executor-review/runtime-dispatch-review-2026-11-19.md`, `runtime-dispatch-memory-design-2026-11-19.md`, `memory-isolation.md`, `notes/2026-12-06-작업이력.md`.
+**근거.** 공유 폴더 `executor-review/runtime-dispatch-review-2026-11-19.md`, `executor-review/runtime-dispatch-memory-design-2026-11-19.md`, `executor-review/memory-isolation.md`, `notes/2026-12-06-작업이력.md`.
 
 <a id="adr-013"></a>
 ## ADR-013. 사용자 격리는 커널을 사용자별 OS UID로 실행해 지킨다
@@ -278,7 +280,7 @@
 
 **결과.** 공용 DB나 Redis가 잠깐 흔들려도 Pod가 줄줄이 빠지지 않는다. 대신 Redis 장애는 프로브가 아니라 `/workerz`의 `redis_reachable`과 Outbox 적체로 본다.
 
-**근거.** 공유 폴더 `executor-review/worker-liveness-review-2026-11-02.md`, `container.py` `readiness`, `interfaces/http/app.py`.
+**근거.** 공유 폴더 `executor-review/worker-liveness-review-2026-11-02.md`, `src/executor_service/container.py` `readiness`, `src/executor_service/interfaces/http/app.py`.
 
 <a id="adr-015"></a>
 ## ADR-015. 스키마는 확장 후 축소, 마이그레이션은 기동 시 한 Pod가
@@ -295,7 +297,7 @@
 
 **결과.** 배포 파이프라인이 단순하고 무중단이다. 대신 컬럼 정리에 릴리스가 두 번 필요하다.
 
-**근거.** `CONTRIBUTING.md`, `infrastructure/db/migrations.py`, `docs/startup-migrations.md`.
+**근거.** `CONTRIBUTING.md`, `src/executor_service/infrastructure/db/migrations.py`, `docs/startup-migrations.md`.
 
 <a id="adr-016"></a>
 ## ADR-016. 설정은 이미지에 넣고 비밀은 해시·암호문으로 둔다
@@ -304,11 +306,11 @@
 
 **맥락.** 플랫폼에 ConfigMap과 Secret이 없다.
 
-**결정.** `config.yml`(공통)과 `config.{APP_ENV}.yml`을 이미지에 넣고 `APP_ENV`로 고른다. 환경변수가 파일보다 우선한다. 호출자 API 키는 SHA-256만 둔다(교체 중 신·구 공존). Redis 비밀번호는 사내 AES 암호문, Runtime Target 토큰은 DB에 Fernet(`RUNTIME_CREDENTIAL_KEY`)으로 암호화해 둔다. 모든 키와 기본값은 `config.example.yml`에 설명하고 테스트가 `settings.py`와 일치를 검사한다.
+**결정.** `config.yml`(공통)과 `config.{APP_ENV}.yml`을 이미지에 넣고 `APP_ENV`로 고른다. 환경변수가 파일보다 우선한다. 호출자 API 키는 SHA-256만 둔다(교체 중 신·구 공존). Redis 비밀번호는 사내 AES 암호문, Runtime Target 토큰은 DB에 Fernet(`RUNTIME_CREDENTIAL_KEY`)으로 암호화해 둔다. 모든 키와 기본값은 `config.example.yml`에 설명하고 테스트가 `src/executor_service/settings.py`와 일치를 검사한다.
 
 **결과.** 설정 변경도 이미지 재빌드·재배포다. `RUNTIME_CREDENTIAL_KEY`를 바꾸면 Target을 전부 다시 등록해야 한다.
 
-**근거.** `settings.py`, `config.prd.yml` 주석, `docs/api-keys.md`.
+**근거.** `src/executor_service/settings.py`, `config.prd.yml` 주석, `docs/api-keys.md`.
 
 <a id="adr-017"></a>
 ## ADR-017. 실행 데이터 삭제는 자동 보존이 아니라 운영자 purge로 한다
@@ -326,7 +328,7 @@
 
 **결과.** 정책이 정해지면 주기 작업으로 감싸기만 하면 된다(ADR-004 방식). 지금은 운영자가 직접 돌려야 한다. `ARTIFACTS`·`ALL`은 새 Jupyter 확장이 필요하다.
 
-**근거.** `infrastructure/execution_purge.py`, `notes/2026-12-06-작업이력.md` 2장, `docs/deferred-decisions.md` DD-008.
+**근거.** `src/executor_service/infrastructure/execution_purge.py`, `notes/2026-12-06-작업이력.md` 2장, `docs/deferred-decisions.md` DD-008.
 
 <a id="adr-018"></a>
 ## ADR-018. 오류 응답은 한 형식, 호출자는 `code`로만 분기한다
@@ -335,7 +337,7 @@
 
 **결정.** 모든 오류는 `{"error": {"code", "message", "details"}}`. `code`는 대문자 snake_case, `details`는 항상 있고 요청 값 문제면 값마다 `location`, `message`, `type`(필요 시 `context`). 없는 경로·메서드도 같은 형식(`NOT_FOUND`, `METHOD_NOT_ALLOWED`). DB 연결 문제는 재시도 가능한 `503 DATABASE_UNAVAILABLE`. MCP 도구 오류도 같은 코드를 쓴다.
 
-**결과.** 호출자 분기가 단순하다. 새 오류는 `domain/errors.py`에 코드와 HTTP 상태를 함께 정의한다.
+**결과.** 호출자 분기가 단순하다. 새 오류는 `src/executor_service/domain/errors.py`에 코드와 HTTP 상태를 함께 정의한다.
 
 **근거.** 공유 폴더 `executor-review/error-format-unification-2026-11-01.md`, `dev_docs/errors.md`.
 
@@ -350,7 +352,7 @@
 
 **결과.** 우회 코드와 추가 권한이 사라졌다. redis-py 5.x는 공식 지원표 밖(8.x)이지만 실측 통과했으므로 정기 갱신 때 올린다.
 
-**근거.** 공유 폴더 `executor-review/redis-8-upgrade-review-2026-11-15.md`, `executor-handoff/agent-redis-8-sentinel-변경안내.md`, `event_retention.py`.
+**근거.** 공유 폴더 `executor-review/redis-8-upgrade-review-2026-11-15.md`, `executor-handoff/agent-redis-8-sentinel-변경안내.md`, `src/executor_service/infrastructure/event_retention.py`.
 
 <a id="adr-020"></a>
 ## ADR-020. MCP 서버는 유지하되 운영망에서는 끈다
@@ -361,9 +363,9 @@
 
 **결정.** MCP 서버는 유지하고(개발·검증, 테스트 Agent가 사용) 도구 그룹별 등록 함수로 나눈다. 도구는 REST와 같은 유스케이스·계약을 쓰고 로직을 갖지 않는다. stg·prd는 `MCP_ENABLED: false`. 인증 미들웨어가 `/mcp`에도 똑같이 적용된다.
 
-**결과.** 기능 추가 시 MCP 도구도 맞춰야 하는 부담이 있다(01 문서 8.2). 쓰지 않기로 확정되면 `interfaces/mcp/`와 관련 테스트만 지우면 되도록 경계를 유지한다.
+**결과.** 기능 추가 시 MCP 도구도 맞춰야 하는 부담이 있다(01 문서 8.2). 쓰지 않기로 확정되면 `src/executor_service/interfaces/mcp/`와 관련 테스트만 지우면 되도록 경계를 유지한다.
 
-**근거.** `notes/2026-12-06-작업이력.md` 4장, `interfaces/mcp/server.py`.
+**근거.** `notes/2026-12-06-작업이력.md` 4장, `src/executor_service/interfaces/mcp/server.py`.
 
 ---
 
