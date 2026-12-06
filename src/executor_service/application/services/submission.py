@@ -166,7 +166,7 @@ class ExecutionSubmissionCommands:
             # This Execution was rolled back for certain: its snapshots
             # belong to nothing. Any other failure may have committed, so
             # its snapshots stay.
-            await self._discard_sources(execution.id)
+            await self._discard_sources(execution)
             async with self._support.uow_factory() as uow:
                 existing = await self._existing(
                     uow, command, request_fingerprint
@@ -179,14 +179,15 @@ class ExecutionSubmissionCommands:
             operation_id=operation.id,
         )
 
-    async def _discard_sources(self, execution_id: UUID) -> None:
+    async def _discard_sources(self, execution: Execution) -> None:
         try:
-            await self._support.discard_execution_sources(execution_id)
-        except OSError:
+            await self._support.discard_execution_sources(execution)
+        except Exception:
+            # Cleanup must not hide the conflict it follows.
             logger.exception(
                 "Failed to discard uncommitted Execution sources "
                 "execution_id=%s",
-                execution_id,
+                execution.id,
             )
 
     @staticmethod

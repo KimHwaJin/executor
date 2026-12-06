@@ -1,6 +1,7 @@
 """Atomic shared Execution result storage."""
 
 import asyncio
+import contextlib
 import json
 import shutil
 from collections import OrderedDict
@@ -155,15 +156,58 @@ class FilesystemExecutionResultStore:
         except FileNotFoundError:
             pass
 
-    async def discard_execution_sources(self, execution_id: UUID) -> None:
-        """Remove everything stored for an Execution that was never saved."""
-        directory = self._paths.resolve_relative(
-            self._paths.execution_relative(execution_id)
+    async def discard_execution_sources(
+        self, execution_id: UUID, relative_paths: Sequence[str]
+    ) -> None:
+        """Remove the snapshots an Execution that was never saved wrote.
+
+        Only the named files go, then each folder up to the Execution's
+        own that is left empty. Anything else in them, or a path through
+        a link, is left alone: the storage root is shared.
+        """
+        await asyncio.to_thread(
+            self._discard_files, execution_id, list(relative_paths)
         )
+
+    def _discard_files(
+        self, execution_id: UUID, relative_paths: list[str]
+    ) -> None:
+        top = self._paths.execution_relative(execution_id)
+        folders: set[Path] = set()
+        for raw in relative_paths:
+            relative = Path(raw)
+            if not relative.is_relative_to(top) or relative == top:
+                raise ResultStorageError(
+                    "Source snapshot is outside its Execution."
+                )
+            path = self._direct_path(relative)
+            if path is None:
+                continue
+            with contextlib.suppress(FileNotFoundError):
+                path.unlink()
+            folders.update(
+                parent
+                for parent in relative.parents
+                if parent.is_relative_to(top)
+            )
+        # Deepest first; rmdir refuses a folder that still holds anything.
+        for folder in sorted(
+            folders, key=lambda f: len(f.parts), reverse=True
+        ):
+            path = self._direct_path(folder)
+            if path is None:
+                continue
+            with contextlib.suppress(FileNotFoundError, OSError):
+                path.rmdir()
+
+    def _direct_path(self, relative: Path) -> Path | None:
+        """The path, or None when a link on the way leads elsewhere."""
+        direct = self._paths.root / relative
         try:
-            await asyncio.to_thread(shutil.rmtree, directory)
-        except FileNotFoundError:
-            pass
+            resolved = self._paths.resolve_relative(relative)
+        except ResultStorageError:
+            return None
+        return direct if resolved == direct else None
 
     async def read_source(
         self, reference: ExecutionSourceReference, *, cached: bool = False

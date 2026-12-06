@@ -680,3 +680,59 @@ def test_read_cache_counts_each_entry_beyond_its_content() -> None:
 
     # Content alone is 40 bytes; the keys and objects are what fill it.
     assert [index for index in range(10) if cache.get((index,))] == [8, 9]
+
+
+async def test_discarding_unsaved_sources_removes_only_their_files(
+    tmp_path: Path,
+) -> None:
+    store = FilesystemExecutionResultStore(tmp_path)
+    execution_id, operation_id = uuid4(), uuid4()
+    written = await store.snapshot_sources(
+        execution_id, operation_id, [(uuid4(), "a = 1"), (uuid4(), "b = 2")]
+    )
+    lonely_id = uuid4()
+    lonely = await store.snapshot_sources(
+        lonely_id, uuid4(), [(uuid4(), "c = 3")]
+    )
+    execution_dir = tmp_path / "executor" / "executions" / str(execution_id)
+    # Something another writer put in the same Execution folder.
+    other = execution_dir / "operations" / "other.txt"
+    other.write_text("keep")
+
+    await store.discard_execution_sources(
+        execution_id, [source.relative_path for source in written]
+    )
+    await store.discard_execution_sources(
+        lonely_id, [source.relative_path for source in lonely]
+    )
+
+    assert sorted(
+        p.relative_to(execution_dir).as_posix()
+        for p in execution_dir.rglob("*")
+    ) == ["operations", "operations/other.txt"]
+    assert not (tmp_path / "executor" / "executions" / str(lonely_id)).exists()
+
+
+async def test_discarding_unsaved_sources_does_not_follow_links(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "root"
+    elsewhere = tmp_path / "elsewhere"
+    store = FilesystemExecutionResultStore(root)
+    execution_id, operation_id = uuid4(), uuid4()
+    [source] = await store.snapshot_sources(
+        execution_id, operation_id, [(uuid4(), "a = 1")]
+    )
+    sources = (root / source.relative_path).parent
+    shutil.move(sources, elsewhere)
+    os.symlink(elsewhere, sources)
+
+    await store.discard_execution_sources(execution_id, [source.relative_path])
+
+    assert [p.name for p in elsewhere.iterdir()] == [
+        Path(source.relative_path).name
+    ]
+    with pytest.raises(ResultStorageError):
+        await store.discard_execution_sources(
+            execution_id, [f"executor/executions/{uuid4()}/x.py"]
+        )
