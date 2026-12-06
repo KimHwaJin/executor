@@ -38,6 +38,7 @@ from executor_service.infrastructure.event_retention import (
 from executor_service.infrastructure.event_stream_inspector import (
     RedisEventStreamInspector,
 )
+from executor_service.infrastructure.execution_purge import ExecutionPurger
 from executor_service.infrastructure.execution_queries import (
     SQLAlchemyExecutionQueryService,
 )
@@ -71,7 +72,7 @@ from executor_service.infrastructure.runtime_storage import (
 from executor_service.interfaces.execution_specs import ExecutionSpecResolver
 from executor_service.settings import Settings
 
-EXPECTED_SCHEMA_REVISION = "0018"
+EXPECTED_SCHEMA_REVISION = "0019"
 READINESS_DATABASE_TIMEOUT_SECONDS = 2
 REDIS_PING_TIMEOUT_SECONDS = 1
 
@@ -173,6 +174,9 @@ class ApplicationContainer:
             self.runtime_storage,
             settings.storage_root,
             max_bytes=settings.execution_file_spec_max_bytes,
+        )
+        self.execution_purger = ExecutionPurger(
+            self.session_factory, self.runtime_storage, settings.storage_root
         )
         self.outbox_publisher = OutboxPublisher(
             session_factory=self.session_factory,

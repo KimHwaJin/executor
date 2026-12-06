@@ -15,6 +15,7 @@ from executor_service.domain.errors import (
 from executor_service.interfaces.auth import (
     READ_METHODS,
     SCOPE_ID,
+    USER_ID,
     Caller,
     authorize_execution,
     current_caller,
@@ -32,6 +33,11 @@ ArtifactLimit = Annotated[int, Query(ge=1, le=1000)]
 Cursor = Annotated[str | None, Query(max_length=2048)]
 # Same format as X-Project-Id/X-Session-Id: a filter, not the caller's scope.
 ScopeFilter = Annotated[str | None, Query(pattern=SCOPE_ID.pattern)]
+# X-User-Id's format before lowercasing: the owner to filter by.
+UserFilter = Annotated[
+    str | None,
+    Query(pattern=USER_ID.pattern.replace("a-z0-9", "A-Za-z0-9")),
+]
 NotebookLimit = Annotated[int, Query(ge=1, le=200)]
 NotebookStartIndex = Annotated[int, Query(ge=0)]
 

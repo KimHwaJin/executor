@@ -1,5 +1,6 @@
 """SQLAlchemy readers for Execution history queries."""
 
+from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -16,7 +17,11 @@ from executor_service.application.execution_queries import (
     OperationResultSnapshot,
 )
 from executor_service.application.pagination import Page
-from executor_service.domain.enums import ExecutionStatus, TriggerType
+from executor_service.domain.enums import (
+    ArtifactStatus,
+    ExecutionStatus,
+    TriggerType,
+)
 from executor_service.domain.models import ExecutionStep
 from executor_service.infrastructure.execution_queries.artifacts import (
     SQLAlchemyArtifactReader,
@@ -197,6 +202,33 @@ class SQLAlchemyExecutionQueryService:
     ) -> Page[ExecutionArtifactView]:
         return await self._artifacts.artifacts(
             execution_id,
+            cursor=cursor,
+            limit=limit,
+        )
+
+    async def search_artifacts(
+        self,
+        *,
+        tenant_id: str,
+        user_id: str | None = None,
+        project_id: str | None = None,
+        session_id: str | None = None,
+        execution_id: UUID | None = None,
+        status: ArtifactStatus | None = None,
+        created_after: datetime | None = None,
+        created_before: datetime | None = None,
+        cursor: str | None = None,
+        limit: int = 100,
+    ) -> Page[ExecutionArtifactView]:
+        return await self._artifacts.search_artifacts(
+            tenant_id=tenant_id,
+            user_id=user_id,
+            project_id=project_id,
+            session_id=session_id,
+            execution_id=execution_id,
+            status=status,
+            created_after=created_after,
+            created_before=created_before,
             cursor=cursor,
             limit=limit,
         )

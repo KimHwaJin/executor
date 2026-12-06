@@ -315,6 +315,11 @@ class ExecutionORM(Base):
     finished_at: Mapped[datetime | None] = mapped_column(
         UTCDateTime(), nullable=True
     )
+    # When a purge removed the Steps, events and stored results and left
+    # this row for the Artifacts that still point at it.
+    records_purged_at: Mapped[datetime | None] = mapped_column(
+        UTCDateTime(), nullable=True
+    )
 
     steps: Mapped[list["ExecutionStepORM"]] = relationship(
         back_populates="execution",

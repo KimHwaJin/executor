@@ -161,6 +161,50 @@ class FleetRuntimeStorageAccess:
             "All Runtime Targets failed to write shared storage."
         ) from last_error
 
+    async def delete(
+        self,
+        runtime_type: RuntimeType,
+        preferred_target_id: UUID | None,
+        runtime_pool: RuntimePool,
+        *,
+        files: list[str] | None = None,
+        workspace: str | None = None,
+    ) -> None:
+        """Remove files, or a whole Execution workspace, from shared storage."""
+        targets = await self._candidates(
+            runtime_type, preferred_target_id, runtime_pool
+        )
+        if not targets:
+            raise RuntimeDriverError(
+                "No healthy Runtime Target can access shared storage."
+            )
+        last_error: Exception | None = None
+        for target in targets:
+            credential = self._registry.resolve_credential(
+                target.credential_ref, target.credential_ciphertext
+            )
+            driver = self._driver_factory.create(
+                target.runtime_type, target.connection_config, credential
+            )
+            try:
+                if workspace is not None:
+                    await driver.delete_workspace(workspace)
+                if files:
+                    await driver.delete_files(files)
+                return
+            except Exception as exc:
+                last_error = exc
+                logger.warning(
+                    "Runtime storage delete failed; trying another shared-storage target"
+                    " runtime_target_id=%s",
+                    target.id,
+                )
+            finally:
+                await driver.close()
+        raise RuntimeDriverError(
+            "All Runtime Targets failed to delete from shared storage."
+        ) from last_error
+
     @asynccontextmanager
     async def open_file(
         self,

@@ -175,6 +175,12 @@ class JupyterRuntimeDriver:
     async def write_text(self, path: str, content: str) -> None:
         await self._storage.write_text(path, content)
 
+    async def delete_files(self, paths: list[str]) -> None:
+        await self._storage.delete_files(paths)
+
+    async def delete_workspace(self, workspace_path: str) -> None:
+        await self._storage.delete_workspace(workspace_path)
+
     def open_file(
         self, path: str, range_header: str | None
     ) -> AbstractAsyncContextManager[RuntimeFileContent]:

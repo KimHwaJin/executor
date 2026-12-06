@@ -220,6 +220,49 @@ class RuntimeStorage:
         self._write(path, content.encode("utf-8"))
         return {"path": path}
 
+    def delete_files(self, paths: list[str]) -> dict[str, int]:
+        """Remove regular files; one already gone counts as missing."""
+
+        if not isinstance(paths, list) or not all(
+            isinstance(path, str) for path in paths
+        ):
+            raise StoragePathError("Paths must be a list of strings.")
+        deleted = missing = 0
+        for path in paths:
+            *parents, name = _parts(path)
+            try:
+                with self._directory(parents) as directory:
+                    info = os.stat(
+                        name, dir_fd=directory, follow_symlinks=False
+                    )
+                    if stat.S_ISDIR(info.st_mode):
+                        raise StoragePathError("Path is not a file.")
+                    os.unlink(name, dir_fd=directory)
+            except FileNotFoundError:
+                missing += 1
+            else:
+                deleted += 1
+        return {"deleted": deleted, "missing": missing}
+
+    def delete_workspace(self, workspace_path: str) -> dict[str, bool]:
+        """Remove one Execution's workspace and everything in it.
+
+        Only a folder directly inside an ``executions`` folder is accepted,
+        so a wrong path cannot take a session, a project or a user.
+        """
+
+        *parents, name = _parts(workspace_path)
+        if len(parents) < 2 or parents[-1] != "executions":
+            raise StoragePathError(
+                "Workspace must be a folder inside an 'executions' folder."
+            )
+        try:
+            with self._directory(parents) as directory:
+                _remove_tree(directory, name)
+        except FileNotFoundError:
+            return {"deleted": False}
+        return {"deleted": True}
+
     def file_metadata(self, path: str) -> dict[str, Any]:
         with self.open_file(path) as handle:
             info = os.fstat(handle.fileno())
@@ -408,6 +451,26 @@ def _own(directory: int, below_owner: int, uid: int) -> None:
 def _inherit_owner(descriptor: int, parent: int) -> None:
     info = os.fstat(parent)
     os.fchown(descriptor, info.st_uid, info.st_gid)
+
+
+def _remove_tree(parent: int, name: str) -> None:
+    """Remove ``name`` below ``parent``; a link is removed, never followed."""
+
+    try:
+        directory = os.open(name, _DIRECTORY, dir_fd=parent)
+    except OSError as exc:
+        if exc.errno not in _LINK_ERRORS:
+            raise
+        os.unlink(name, dir_fd=parent)
+        return
+    try:
+        with os.scandir(directory) as entries:
+            names = [entry.name for entry in entries]
+        for child in names:
+            _remove_tree(directory, child)
+    finally:
+        os.close(directory)
+    os.rmdir(name, dir_fd=parent)
 
 
 def _collect_files(

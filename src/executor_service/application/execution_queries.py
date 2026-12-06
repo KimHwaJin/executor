@@ -108,6 +108,8 @@ class ExecutionDetailView:
     updated_at: datetime
     started_at: datetime | None
     finished_at: datetime | None
+    # Set once a purge removed the Steps and results but kept the Artifacts.
+    records_purged_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -347,6 +349,21 @@ class ExecutionQueryService(Protocol):
         self,
         execution_id: UUID,
         *,
+        cursor: str | None = None,
+        limit: int = 100,
+    ) -> Page[ExecutionArtifactView]: ...
+
+    async def search_artifacts(
+        self,
+        *,
+        tenant_id: str,
+        user_id: str | None = None,
+        project_id: str | None = None,
+        session_id: str | None = None,
+        execution_id: UUID | None = None,
+        status: ArtifactStatus | None = None,
+        created_after: datetime | None = None,
+        created_before: datetime | None = None,
         cursor: str | None = None,
         limit: int = 100,
     ) -> Page[ExecutionArtifactView]: ...

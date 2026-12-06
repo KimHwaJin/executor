@@ -378,6 +378,33 @@ class FileWriteHandler(StorageHandler):
         self.finish(result)
 
 
+class FileDeleteHandler(StorageHandler):
+    @web.authenticated
+    async def post(self) -> None:
+        try:
+            result = await asyncio.to_thread(
+                self.storage.delete_files, self.payload()["paths"]
+            )
+        except Exception as exc:
+            self.write_storage_error(exc)
+            return
+        self.finish(result)
+
+
+class WorkspaceDeleteHandler(StorageHandler):
+    @web.authenticated
+    async def post(self) -> None:
+        try:
+            result = await asyncio.to_thread(
+                self.storage.delete_workspace,
+                str(self.payload()["workspace_path"]),
+            )
+        except Exception as exc:
+            self.write_storage_error(exc)
+            return
+        self.finish(result)
+
+
 class NotebookProjectHandler(StorageHandler):
     @web.authenticated
     async def post(self) -> None:

@@ -4,6 +4,8 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
+from pydantic import Field
+
 from executor_service.application.execution_queries import (
     ExecutionDetailView,
     ExecutionSummaryView,
@@ -166,11 +168,19 @@ class ExecutionResponse(AuditFields):
     recovery: RecoveryResponse
     deadlines: DeadlinesResponse
     lifecycle: ExecutionLifecycleResponse
+    records_purged_at: datetime | None = Field(
+        default=None,
+        description=(
+            "When a purge removed this Execution's Steps, events and stored "
+            "results. Its Artifacts are still listed and downloadable."
+        ),
+    )
 
     @classmethod
     def from_view(cls, execution: ExecutionDetailView) -> "ExecutionResponse":
         return cls(
             execution_id=execution.id,
+            records_purged_at=execution.records_purged_at,
             lifecycle=ExecutionLifecycleResponse(
                 operation_mode=execution.operation_mode,
                 operation_wait_timeout_seconds=(

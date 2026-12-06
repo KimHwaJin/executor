@@ -20,6 +20,7 @@ def _load_jupyter_server_extension(server_app: Any) -> None:
         ExecutionStartHandler,
         ExecutionStreamHandler,
         FileContentHandler,
+        FileDeleteHandler,
         FileMetadataHandler,
         FileWriteHandler,
         KernelUsageHandler,
@@ -28,6 +29,7 @@ def _load_jupyter_server_extension(server_app: Any) -> None:
         NotebookProjectHandler,
         NotebookReadHandler,
         ResourceStatusHandler,
+        WorkspaceDeleteHandler,
         WorkspacePrepareHandler,
     )
     from executor_resource_extension.kernel_state import KernelStateObserver
@@ -113,6 +115,18 @@ def _load_jupyter_server_extension(server_app: Any) -> None:
                     base_url, "executor", "storage", "files", "write"
                 ),
                 FileWriteHandler,
+            ),
+            (
+                url_path_join(
+                    base_url, "executor", "storage", "files", "delete"
+                ),
+                FileDeleteHandler,
+            ),
+            (
+                url_path_join(
+                    base_url, "executor", "storage", "workspaces", "delete"
+                ),
+                WorkspaceDeleteHandler,
             ),
             (
                 url_path_join(

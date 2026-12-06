@@ -55,6 +55,8 @@ POST /executor/storage/workspaces/prepare
 POST /executor/storage/artifacts/snapshot
 POST /executor/storage/files/metadata
 POST /executor/storage/files/write
+POST /executor/storage/files/delete
+POST /executor/storage/workspaces/delete
 POST /executor/storage/manifests/read
 POST /executor/storage/notebooks/read
 Authorization: token <JUPYTER_TOKEN>
@@ -65,6 +67,11 @@ Authorization: token <JUPYTER_TOKEN>
 (tenant, user) pair. A root server gives the folder to that UID alone (mode `0700`) and starts the
 kernel under it, so one user's code cannot read another user's files; see "사용자 격리" in the
 [Jupyter image guide](../deploy/jupyter/README.md).
+
+`files/delete` unlinks the listed regular files and reports `deleted` and `missing`.
+`workspaces/delete` removes one Execution workspace and accepts only a folder directly inside an
+`executions` folder; neither follows symbolic links. Executor calls them only for an operator's
+purge request ([Executor Maintenance](executor-maintenance.md#purging-finished-executions)).
 
 The resource endpoint uses the existing Jupyter authentication and returns aggregate resource data only:
 

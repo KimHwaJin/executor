@@ -8,7 +8,6 @@ from fastapi import APIRouter, Query
 from executor_service.container import ApplicationContainer
 from executor_service.domain.enums import ExecutionStatus, TriggerType
 from executor_service.domain.errors import ForbiddenError
-from executor_service.interfaces.auth import USER_ID
 from executor_service.interfaces.contracts import (
     ExecutionKernelUsageResponse,
     ExecutionPageResponse,
@@ -22,6 +21,7 @@ from executor_service.interfaces.http.executions.common import (
     ExecutionLimit,
     PathExecution,
     ScopeFilter,
+    UserFilter,
     execution_router,
 )
 
@@ -39,12 +39,6 @@ WaitSeconds = Annotated[
             "when the time is up."
         ),
     ),
-]
-
-# X-User-Id's format before lowercasing: the owner to filter by.
-UserFilter = Annotated[
-    str | None,
-    Query(pattern=USER_ID.pattern.replace("a-z0-9", "A-Za-z0-9")),
 ]
 
 

@@ -40,6 +40,7 @@ from executor_service.interfaces.http.executions import build_execution_router
 from executor_service.interfaces.http.maintenance import (
     build_maintenance_router,
 )
+from executor_service.interfaces.http.purge import build_purge_router
 from executor_service.interfaces.http.request_error_logging import (
     ExecutionRequestErrorLoggingMiddleware,
 )
@@ -264,6 +265,7 @@ def create_app(
     app.include_router(build_runtime_target_router(container))
     app.include_router(build_maintenance_router(container))
     app.include_router(build_event_stream_router(container))
+    app.include_router(build_purge_router(container))
 
     if mcp_server is not None:
         transport_security = TransportSecuritySettings(

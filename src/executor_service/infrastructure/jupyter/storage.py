@@ -207,6 +207,22 @@ class JupyterStorageClient:
             timeout=self._transport.storage_timeout_seconds,
         )
 
+    async def delete_files(self, paths: list[str]) -> None:
+        await self._transport.request(
+            "POST",
+            "/executor/storage/files/delete",
+            json={"paths": paths},
+            timeout=self._transport.storage_timeout_seconds,
+        )
+
+    async def delete_workspace(self, workspace_path: str) -> None:
+        await self._transport.request(
+            "POST",
+            "/executor/storage/workspaces/delete",
+            json={"workspace_path": workspace_path},
+            timeout=self._transport.storage_timeout_seconds,
+        )
+
     def open_file(
         self, path: str, range_header: str | None
     ) -> AbstractAsyncContextManager[RuntimeFileContent]:

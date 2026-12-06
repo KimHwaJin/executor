@@ -91,6 +91,18 @@ class StepStatus(StrEnum):
     CANCELLED = "CANCELLED"
 
 
+class PurgeScope(StrEnum):
+    """What a purge removes from the Executions it matches."""
+
+    # Steps, events, diagnostics and stored results; the Execution row and
+    # its Artifacts stay.
+    RECORDS = "RECORDS"
+    # Artifact files; their rows stay, marked DELETED.
+    ARTIFACTS = "ARTIFACTS"
+    # Everything, the Execution's workspace included.
+    ALL = "ALL"
+
+
 class OutboxStatus(StrEnum):
     PENDING = "PENDING"
     PUBLISHED = "PUBLISHED"
