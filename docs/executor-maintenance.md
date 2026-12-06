@@ -136,7 +136,7 @@ POST /api/v1/maintenance/execution-purges
 | Scope | Removes | Keeps |
 |---|---|---|
 | `RECORDS` | Steps, Step attempts, events, diagnostics, the stored Step results under `executor/executions/{id}` | The Execution row (marked `records_purged_at`), its Attempts and Operations, Artifact rows and files |
-| `ARTIFACTS` | PV Artifact files; rows become `DELETED` | Everything else, including notebooks |
+| `ARTIFACTS` | Every PV Artifact file, including the Execution notebook, which is registered as a `NOTEBOOK` Artifact; the rows become `DELETED` | Steps, events, stored Step results and workspace files that are not Artifacts |
 | `ALL` | The Execution, every record of it, its stored results and its whole workspace folder | Nothing |
 
 Filters combine with AND: `tenant_id`, `user_id`, `project_id`, `session_id`, `execution_id`,
