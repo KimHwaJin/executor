@@ -7,6 +7,7 @@ from functools import partial
 from typing import Any
 
 from jupyter_server.auth.decorator import (  # ty: ignore[unresolved-import]
+    authorized,
     ws_authenticated,
 )
 from jupyter_server.base.handlers import (  # ty: ignore[unresolved-import]
@@ -27,6 +28,7 @@ from executor_resource_extension.executions import (
     ExecutionJournals,
     JournalBusyError,
     JournalNotFoundError,
+    KernelInstanceChangedError,
     KernelNotFoundError,
 )
 from executor_resource_extension.file_download import (
@@ -34,6 +36,9 @@ from executor_resource_extension.file_download import (
     FileRangeError,
     OpenedFileDownload,
     open_download,
+)
+from executor_resource_extension.kernel_reservations import (
+    ReservationExpiredError,
 )
 from executor_resource_extension.kernel_usage import (
     kernel_pid,
@@ -62,6 +67,55 @@ class ResourceStatusHandler(APIHandler):
                 "message": "Resource status collection failed.",
             }
         )
+
+
+class KernelReserveHandler(APIHandler):
+    auth_resource = "kernels"
+
+    @web.authenticated
+    @authorized(action="execute", resource="kernels")
+    async def post(self) -> None:
+        self.set_status(201)
+        self.finish(
+            {"id": self.settings["executor_kernel_reservations"].reserve()}
+        )
+
+
+class ReservedKernelHandler(APIHandler):
+    auth_resource = "kernels"
+
+    @web.authenticated
+    @authorized(action="execute", resource="kernels")
+    async def put(self, kernel_id: str) -> None:
+        payload = self.get_json_body()
+        if not isinstance(payload, dict) or not all(
+            isinstance(payload.get(field), str) and payload[field]
+            for field in ("name", "path")
+        ):
+            raise web.HTTPError(
+                400, reason="Kernel name and workspace are required."
+            )
+        try:
+            await self.settings["executor_kernel_reservations"].start(
+                self.kernel_manager,
+                kernel_id,
+                payload["name"],
+                payload["path"],
+            )
+        except ReservationExpiredError:
+            self.set_status(404)
+            self.finish({"code": "kernel_reservation_expired"})
+            return
+        self.finish({"id": kernel_id})
+
+    @web.authenticated
+    @authorized(action="write", resource="kernels")
+    async def delete(self, kernel_id: str) -> None:
+        await self.settings["executor_kernel_reservations"].delete(
+            self.kernel_manager, kernel_id
+        )
+        self.set_status(204)
+        self.finish()
 
 
 class KernelUsageHandler(APIHandler):
@@ -108,11 +162,16 @@ class ExecutionStartHandler(APIHandler):
         if not isinstance(payload, dict):
             raise web.HTTPError(400, reason="JSON object body is required.")
         try:
+            request_id = str(payload["request_id"])
+            expected = payload.get("expected_instance_id")
+            if expected is not None and not isinstance(expected, str):
+                raise ValueError("expected_instance_id must be a string.")
             created = await journals.start(
                 self.kernel_manager,
                 kernel_id,
-                str(payload["request_id"]),
+                request_id,
                 str(payload["code"]),
+                expected,
             )
         except (KeyError, ValueError) as exc:
             raise web.HTTPError(
@@ -120,8 +179,18 @@ class ExecutionStartHandler(APIHandler):
             ) from exc
         except KernelNotFoundError as exc:
             raise web.HTTPError(404, reason="Kernel was not found.") from exc
+        except KernelInstanceChangedError:
+            # The kernel restarted: the state earlier Steps built is gone.
+            self.set_status(409)
+            self.finish({"code": "kernel_instance_changed"})
+            return
+        try:
+            # The first answer and every resent one name the same process.
+            instance_id = journals.instance_id(kernel_id, request_id)
+        except JournalNotFoundError as exc:
+            raise web.HTTPError(404, reason="Journal was not found.") from exc
         self.set_status(201 if created else 200)
-        self.finish({"created": created})
+        self.finish({"created": created, "instance_id": instance_id})
 
 
 class ExecutionJournalHandler(APIHandler):
@@ -157,6 +226,10 @@ class ExecutionStreamHandler(WebSocketMixin, WebSocketHandler, JupyterHandler):
             after = int(self.get_argument("after", "0"))
             self._entries = journals.follow(kernel_id, request_id, after)
             first = await anext(self._entries)
+        except OSError as exc:
+            raise web.HTTPError(
+                503, reason="Journal storage is unavailable."
+            ) from exc
         except ValueError as exc:
             raise web.HTTPError(422, reason="Invalid stream request.") from exc
         except JournalNotFoundError as exc:
@@ -174,6 +247,10 @@ class ExecutionStreamHandler(WebSocketMixin, WebSocketHandler, JupyterHandler):
             async for entry in self._entries:
                 await self.write_message(json.dumps(entry))
         except WebSocketClosedError:
+            return
+        except OSError:
+            # Reconnect at the last delivered sequence when storage recovers.
+            self.close(code=1011, reason="Journal storage is unavailable.")
             return
         finally:
             await self._entries.aclose()

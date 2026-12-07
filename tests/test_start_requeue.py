@@ -1,11 +1,12 @@
 """An Execution whose Target is unreachable at start goes back to the queue."""
 
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, ClassVar
 
 import httpx
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from executor_service.application.commands import (
@@ -25,6 +26,7 @@ from executor_service.domain.enums import (
     StepStatus,
     TriggerType,
 )
+from executor_service.domain.models import utc_now
 from executor_service.domain.runtime import (
     RuntimeDriverError,
     RuntimeExecutionResult,
@@ -44,6 +46,9 @@ from executor_service.infrastructure.execution_worker import ExecutionWorker
 from executor_service.infrastructure.execution_worker.claiming import (
     MAX_START_REQUEUES,
     START_REQUEUE_MESSAGE,
+)
+from executor_service.infrastructure.jupyter.sessions import (
+    JupyterSessionClient,
 )
 from executor_service.infrastructure.jupyter.transport import (
     JupyterHttpTransport,
@@ -163,9 +168,39 @@ def _worker(
     )
 
 
+async def _activate(session_id: str, response_kind: str) -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.method == "PUT"
+        assert request.url.path.endswith("/" + session_id)
+        if response_kind == "refused":
+            raise httpx.ConnectError("refused", request=request)
+        if response_kind == "lost":
+            raise httpx.ReadTimeout("response lost", request=request)
+        if response_kind == "expired":
+            return httpx.Response(
+                404, json={"code": "kernel_reservation_expired"}
+            )
+        if response_kind == "unknown_404":
+            return httpx.Response(404, text="not found")
+        return httpx.Response(int(response_kind))
+
+    transport = JupyterHttpTransport(LIVE_ENDPOINT, "token", 1, 1)
+    await transport.close()
+    transport.client = httpx.AsyncClient(
+        base_url=LIVE_ENDPOINT, transport=httpx.MockTransport(respond)
+    )
+    try:
+        await JupyterSessionClient(transport).start_reserved(
+            session_id, "basic", "workspace"
+        )
+    finally:
+        await transport.close()
+
+
 @pytest.mark.parametrize("mode", [OperationMode.SINGLE, OperationMode.MULTI])
 @pytest.mark.parametrize(
-    "failure_point", ["prepare_workspace", "start_session"]
+    "failure_point",
+    ["prepare_workspace", "start_session", "refused", "expired"],
 )
 async def test_unreachable_target_requeues_and_another_target_runs_it(
     execution_service: ExecutionService,
@@ -183,6 +218,35 @@ async def test_unreachable_target_requeues_and_another_target_runs_it(
     )
     worker = _worker(engine, tmp_path, monkeypatch)
     PartlyDeadDriver.failure_point = failure_point
+
+    reservations = []
+    deleted = []
+    if failure_point in {"refused", "expired"}:
+
+        class ReservingDriver(PartlyDeadDriver):
+            async def reserve_session(self):
+                session_id = f"reservation-{len(reservations)}"
+                reservations.append((self._endpoint, session_id))
+                return session_id
+
+            async def start_reserved_session(self, session_id, profile, path):
+                if self._endpoint == DEAD_ENDPOINT:
+                    await _activate(session_id, failure_point)
+                assert (self._endpoint, session_id) == (
+                    LIVE_ENDPOINT,
+                    "reservation-1",
+                )
+                self.started_on.append(self._endpoint)
+
+            async def delete_session(self, _runtime_session_id: str) -> None:
+                deleted.append(_runtime_session_id)
+                if self._endpoint == DEAD_ENDPOINT:
+                    raise RuntimeUnreachableError("cleanup unavailable")
+
+        monkeypatch.setattr(
+            "executor_service.infrastructure.runtime_adapters.JupyterRuntimeDriver",
+            ReservingDriver,
+        )
 
     await worker._runner.run(execution.id)
 
@@ -206,6 +270,7 @@ async def test_unreachable_target_requeues_and_another_target_runs_it(
     assert row.runtime_session_id is None
     assert row.lease_owner is None
     assert row.error_message == START_REQUEUE_MESSAGE
+    assert attempt.runtime_session_id is None
     assert attempt.status == AttemptStatus.FAILED
     assert attempt.failure_type == FailureType.RUNTIME_UNAVAILABLE
     assert operation.status == OperationStatus.QUEUED
@@ -219,6 +284,12 @@ async def test_unreachable_target_requeues_and_another_target_runs_it(
     await worker._runner.run(execution.id)
 
     assert PartlyDeadDriver.started_on == [LIVE_ENDPOINT]
+    if failure_point in {"refused", "expired"}:
+        assert reservations == [
+            (DEAD_ENDPOINT, "reservation-0"),
+            (LIVE_ENDPOINT, "reservation-1"),
+        ]
+        assert deleted.count("reservation-0") == 1
     finished = await execution_service.get(execution.id)
     assert finished.failure_type is None
     async with session_factory() as session:
@@ -231,6 +302,8 @@ async def test_unreachable_target_requeues_and_another_target_runs_it(
     assert step.status == StepStatus.SUCCEEDED
     if mode == OperationMode.SINGLE:
         assert finished.status == ExecutionStatus.SUCCEEDED
+    else:
+        assert finished.status == ExecutionStatus.WAITING_FOR_OPERATION
 
 
 async def test_requeue_stops_at_the_limit_and_fails_the_execution(
@@ -335,3 +408,67 @@ async def test_transport_marks_connection_failure_unreachable() -> None:
             await transport.request("GET", "/api/status")
     finally:
         await transport.close()
+
+
+@pytest.mark.parametrize("mode", [OperationMode.SINGLE, OperationMode.MULTI])
+@pytest.mark.parametrize(
+    "outcome",
+    ["lost", "worker_lost", "unknown_404", "500", "502", "503", "504"],
+)
+async def test_activation_failure_cleans_previously_recorded_session(
+    execution_service, engine, tmp_path, monkeypatch, mode, outcome
+) -> None:
+    factory = create_session_factory(engine)
+    async with factory() as session, session.begin():
+        session.add(_target("live", LIVE_ENDPOINT))
+    execution = await execution_service.submit(_command("lost-response", mode))
+    worker = _worker(engine, tmp_path, monkeypatch)
+    deleted = []
+
+    class WorkerTerminated(BaseException):
+        pass
+
+    class ReservingDriver(PartlyDeadDriver):
+        async def reserve_session(self):
+            return "reserved-kernel"
+
+        async def start_reserved_session(self, session_id, profile, path):
+            async with factory() as session:
+                row = await session.get(ExecutionORM, execution.id)
+                assert row is not None and row.runtime_session_id == session_id
+                attempt = await session.scalar(
+                    select(ExecutionAttemptORM).where(
+                        ExecutionAttemptORM.execution_id == execution.id
+                    )
+                )
+                assert (
+                    attempt is not None
+                    and attempt.runtime_session_id == session_id
+                )
+            if outcome == "worker_lost":
+                raise WorkerTerminated
+            await _activate(session_id, outcome)
+
+        async def delete_session(self, _runtime_session_id: str) -> None:
+            deleted.append(_runtime_session_id)
+
+    monkeypatch.setattr(
+        "executor_service.infrastructure.runtime_adapters.JupyterRuntimeDriver",
+        ReservingDriver,
+    )
+    if outcome == "worker_lost":
+        with pytest.raises(WorkerTerminated):
+            await worker._runner.run(execution.id)
+        async with factory() as session, session.begin():
+            await session.execute(
+                update(ExecutionORM)
+                .where(ExecutionORM.id == execution.id)
+                .values(lease_expires_at=utc_now() - timedelta(seconds=1))
+            )
+        assert await worker._lease_recovery.recover() == 1
+    else:
+        await worker._runner.run(execution.id)
+    assert deleted == ["reserved-kernel"]
+    assert (
+        await execution_service.get(execution.id)
+    ).status == ExecutionStatus.FAILED

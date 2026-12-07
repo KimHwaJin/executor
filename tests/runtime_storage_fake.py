@@ -55,10 +55,15 @@ class InMemoryRuntimeStorage:
     submitted: ClassVar[dict[UUID, str]] = {}
 
     async def start_execution(
-        self, session_id: str, request_id: UUID, code: str
-    ) -> None:
-        del session_id
+        self,
+        session_id: str,
+        request_id: UUID,
+        code: str,
+        expected_instance_id: str | None = None,
+    ) -> str:
+        del session_id, expected_instance_id
         type(self).submitted.setdefault(request_id, code)
+        return "in-memory-kernel-process"
 
     async def follow_execution(
         self,

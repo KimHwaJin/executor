@@ -1,5 +1,7 @@
 """Incremental Execution Operation command handler."""
 
+import logging
+
 from executor_service.application.commands import CreateOperationCommand
 from executor_service.application.services.support import (
     OPERATION_CREATE_LOCATION,
@@ -27,6 +29,8 @@ from executor_service.domain.models import (
     ExecutionStep,
 )
 from executor_service.domain.ports import UnitOfWork
+
+logger = logging.getLogger(__name__)
 
 
 class ExecutionOperationCommands:
@@ -99,19 +103,18 @@ class ExecutionOperationCommands:
         await self._support.snapshot_sources(
             steps, command.execution_id, operation.id
         )
+        discard_sources = True
         try:
             async with self._support.uow_factory() as uow:
+                found = await uow.executions.get_for_append(
+                    command.execution_id, for_update=True
+                )
                 repeated = await self._repeated(
                     uow, command, command_type, request_fingerprint
                 )
                 if repeated is not None:
                     return repeated
-                execution = self._accept(
-                    await uow.executions.get_for_append(
-                        command.execution_id, for_update=True
-                    ),
-                    command,
-                )
+                execution = self._accept(found, command)
                 apply_actor(execution, command.actor_client, command.actor_id)
                 operation.operation_number = (
                     await uow.executions.next_operation_number(execution.id)
@@ -132,12 +135,16 @@ class ExecutionOperationCommands:
                         "operation_id": str(operation.id),
                     },
                 )
+                # A connection loss during COMMIT has an unknown outcome.
+                # Keep the files unless the DB confirms rollback.
+                discard_sources = False
                 await uow.commit()
                 return ExecutionCommandResult(
                     execution=execution,
                     operation_id=operation.id,
                 )
         except PersistenceConflictError as exc:
+            discard_sources = True
             async with self._support.uow_factory() as uow:
                 repeated = await self._repeated(
                     uow, command, command_type, request_fingerprint
@@ -147,6 +154,17 @@ class ExecutionOperationCommands:
             raise IdempotencyConflictError(
                 "The command conflicted with another state change."
             ) from exc
+        finally:
+            if discard_sources:
+                try:
+                    await self._support.discard_operation_sources(
+                        command.execution_id, operation.id
+                    )
+                except OSError:
+                    logger.exception(
+                        "Failed to discard uncommitted Operation sources operation_id=%s",
+                        operation.id,
+                    )
 
     @staticmethod
     async def _repeated(

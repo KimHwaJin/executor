@@ -136,21 +136,20 @@ POST /api/v1/maintenance/execution-purges
 | Scope | Removes | Keeps |
 |---|---|---|
 | `RECORDS` | Steps, Step attempts, events, diagnostics, the stored Step results under `executor/executions/{id}` | The Execution row (marked `records_purged_at`), its Attempts and Operations, Artifact rows and files |
-| `ARTIFACTS` | PV Artifact files; rows become `DELETED` | Everything else, including notebooks |
+| `ARTIFACTS` | Every PV Artifact file, including the Execution notebook, which is registered as a `NOTEBOOK` Artifact; the rows become `DELETED` | Steps, events, stored Step results and workspace files that are not Artifacts |
 | `ALL` | The Execution, every record of it, its stored results and its whole workspace folder | Nothing |
 
 Filters combine with AND: `tenant_id`, `user_id`, `project_id`, `session_id`, `execution_id`,
 `finished_before`, `finished_after`, `statuses`. At least one of the first six is required, so
 an empty body cannot select everything. `limit` (default 100, at most 500) bounds one call and
-the oldest Executions go first; repeat while `remaining` is above zero. `dry_run: true` returns
+untried Executions go first in finish-time order. Storage failures move behind untried candidates for subsequent calls. `dry_run: true` returns
 the same counts without removing anything.
 
 The response reports `matched`, `eligible`, `purged`, `remaining` and `skipped` by reason:
 
 - `runtime_session_held`: a kernel is kept for a retry or still awaits cleanup.
 - `events_unpublished`: the Outbox has not yet published the Execution's events.
-- `storage_unavailable`: no Runtime Target deleted the files. Nothing of these Executions was
-  removed; call again later.
+- `storage_unavailable`: filesystem or Runtime deletion failed. The database records remain eligible for retry. Some files may already be gone. Other candidates continue processing.
 
 `ARTIFACTS` and `ALL` delete files through a Runtime Target, so they need a Jupyter image whose
 extension has `POST /executor/storage/files/delete` and `/executor/storage/workspaces/delete`.

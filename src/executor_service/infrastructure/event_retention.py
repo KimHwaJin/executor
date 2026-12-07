@@ -29,6 +29,9 @@ from executor_service.infrastructure.db.models import (
     ExecutionORM,
     OutboxEventORM,
 )
+from executor_service.infrastructure.db.models.events import (
+    PurgedStreamTenantORM,
+)
 from executor_service.settings import Settings
 
 logger = logging.getLogger(__name__)
@@ -212,8 +215,8 @@ async def event_stream_tenant_ids(
         return list(
             await session.scalars(
                 select(ExecutionORM.tenant_id)
-                .distinct()
-                .order_by(ExecutionORM.tenant_id)
+                .union(select(PurgedStreamTenantORM.tenant_id))
+                .order_by("tenant_id")
             )
         )
 

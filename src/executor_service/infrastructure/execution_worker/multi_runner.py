@@ -19,7 +19,6 @@ from executor_service.domain.results import (
 )
 from executor_service.domain.runtime import (
     RuntimeDriver,
-    RuntimeUnreachableError,
 )
 from executor_service.infrastructure.db.models import RuntimeTargetORM
 from executor_service.infrastructure.execution_leases import (
@@ -173,10 +172,10 @@ class MultiExecutionRunner:
             self._steps.log_lease_lost(lease)
         except Exception as exc:
             if (
-                isinstance(exc, RuntimeUnreachableError)
-                and job.runtime_session_id is None
-                and not execution.finalization_requested
-                and await self._steps.requeue_unstarted(lease, target.id, exc)
+                not execution.finalization_requested
+                and await self._steps.requeue_unstarted(
+                    lease, target.id, driver, job.runtime_session_id, exc
+                )
             ):
                 # Nothing ran yet: another Target can start the Execution.
                 return
@@ -270,8 +269,15 @@ class MultiExecutionRunner:
             job.driver, job.execution, workspace, job.target.id
         )
         if job.runtime_session_id is None:
+            job.runtime_session_id = await self._steps.reserve_session(
+                job.driver, job.lease
+            )
             job.runtime_session_id = await self._steps.start_session(
-                job.driver, job.execution, workspace, job.target.id
+                job.driver,
+                job.execution,
+                workspace,
+                job.target.id,
+                job.runtime_session_id,
             )
         await self._step_executor.record_runtime_session(
             job.lease,

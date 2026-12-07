@@ -50,6 +50,8 @@ class StepRun:
     request_id: UUID
     submitted: bool
     artifact_baseline: RuntimeStorageSnapshot
+    # The kernel process earlier Steps ran on; None before the first Step.
+    kernel_instance_id: str | None = None
 
 
 def snapshot_to_json(snapshot: RuntimeStorageSnapshot) -> dict[str, Any]:

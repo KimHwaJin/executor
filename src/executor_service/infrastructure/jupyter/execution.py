@@ -61,30 +61,38 @@ class JupyterKernelExecutor:
         self._reconnect_seconds = reconnect_seconds
 
     async def start(
-        self, session_id: str, request_id: UUID, code: str
-    ) -> None:
+        self,
+        session_id: str,
+        request_id: UUID,
+        code: str,
+        expected_instance_id: str | None = None,
+    ) -> str:
+        """Submit code; return the kernel process it went to."""
         # Jupyter may still send the code after a lost response, so never
         # give up on a transport error: resubmitting the same request ID is
         # safe and tells whether it was accepted.
+        payload = {"request_id": str(request_id), "code": code}
+        if expected_instance_id is not None:
+            payload["expected_instance_id"] = expected_instance_id
         disconnected_at: float | None = None
         while True:
             try:
                 response = await self._transport.request(
                     "POST",
                     f"/executor/kernels/{session_id}/executions",
-                    json={"request_id": str(request_id), "code": code},
-                    allowed_statuses={200, 201, 404},
+                    json=payload,
+                    allowed_statuses={200, 201, 404, 409},
                 )
-                break
+                return _started_instance(response)
+            except _DamagedStartResponse as exc:
+                # The code may have been sent. Asking again with the same
+                # request ID reads the process from the journal header.
+                disconnected_at = self._reconnect_allowed(disconnected_at, exc)
             except RuntimeDriverError as exc:
                 if not isinstance(exc.__cause__, httpx.RequestError):
                     raise
                 disconnected_at = self._reconnect_allowed(disconnected_at, exc)
             await asyncio.sleep(_RECONNECT_DELAY_SECONDS)
-        if response.status_code == 404:
-            raise RuntimeSessionLostError(
-                "Jupyter kernel was not found when submitting code."
-            )
 
     async def release(self, session_id: str, request_id: UUID) -> None:
         await self._transport.request(
@@ -255,6 +263,44 @@ def _non_negative(value: object) -> int | float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     return value if value >= 0 else None
+
+
+class _DamagedStartResponse(Exception):
+    """A start answer that is neither an old nor a current extension's."""
+
+
+def _started_instance(response: httpx.Response) -> str:
+    if response.status_code == 404:
+        raise RuntimeSessionLostError(
+            "Jupyter kernel was not found when submitting code."
+        )
+    body = _json_object(response)
+    if response.status_code == 409:
+        if body is not None and body.get("code") == "kernel_instance_changed":
+            raise RuntimeSessionLostError(
+                "Jupyter kernel restarted after the previous Step; the "
+                "state it built is gone."
+            )
+        raise RuntimeDriverError(
+            "Jupyter rejected the execution request with a conflict."
+        )
+    # The extension answers {"created": bool, "instance_id": str}, the first
+    # time and when the same request is resent. Anything else is damaged
+    # and must not silently drop the Step's process baseline.
+    if body is None or not isinstance(body.get("created"), bool):
+        raise _DamagedStartResponse("created is missing")
+    instance_id = body.get("instance_id")
+    if not isinstance(instance_id, str) or not instance_id:
+        raise _DamagedStartResponse("instance_id is missing")
+    return instance_id
+
+
+def _json_object(response: httpx.Response) -> dict[str, Any] | None:
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    return body if isinstance(body, dict) else None
 
 
 async def _decode(raw: str | bytes) -> Any:

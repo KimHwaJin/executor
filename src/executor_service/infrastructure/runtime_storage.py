@@ -2,7 +2,8 @@
 
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
+from copy import copy
 from uuid import UUID
 
 from sqlalchemy import case, select
@@ -14,6 +15,7 @@ from executor_service.domain.enums import (
     RuntimeType,
 )
 from executor_service.domain.runtime import (
+    RuntimeCommunicationError,
     RuntimeDriver,
     RuntimeDriverError,
     RuntimeDriverFactory,
@@ -34,6 +36,10 @@ from executor_service.infrastructure.runtime_registry import (
 logger = logging.getLogger(__name__)
 
 
+class StoragePoolUnavailableError(RuntimeDriverError):
+    """No target in the requested pool can be reached for storage."""
+
+
 class FleetRuntimeStorageAccess:
     """Access storage only within its originating runtime type and pool.
 
@@ -49,7 +55,16 @@ class FleetRuntimeStorageAccess:
         driver_factory: RuntimeDriverFactory,
     ) -> None:
         self._session_factory = session_factory
+        self._bound_session: AsyncSession | None = None
         self._drivers = RuntimeDriverProvider(registry, driver_factory)
+
+    def using_session(
+        self, session: AsyncSession
+    ) -> "FleetRuntimeStorageAccess":
+        """Look up fallback targets on the connection already held by the caller."""
+        bound = copy(self)
+        bound._bound_session = session
+        return bound
 
     async def read_notebook(
         self,
@@ -171,12 +186,15 @@ class FleetRuntimeStorageAccess:
     ) -> T:
         """Run one storage call on the first Target that completes it."""
         last_error: Exception | None = None
+        all_unreachable = True
         for target in await self._required_candidates(*scope):
             driver = self._drivers.create(target)
             try:
                 return await call(driver)
             except Exception as exc:
                 last_error = exc
+                if not isinstance(exc, RuntimeCommunicationError):
+                    all_unreachable = False
                 logger.warning(
                     "Runtime storage %s failed; trying another shared-storage"
                     " target runtime_target_id=%s",
@@ -185,9 +203,10 @@ class FleetRuntimeStorageAccess:
                 )
             finally:
                 await driver.close()
-        raise RuntimeDriverError(
-            f"All Runtime Targets failed to {action} shared storage."
-        ) from last_error
+        message = f"All Runtime Targets failed to {action} shared storage."
+        if all_unreachable:
+            raise StoragePoolUnavailableError(message) from last_error
+        raise RuntimeDriverError(message) from last_error
 
     async def _required_candidates(
         self,
@@ -199,7 +218,7 @@ class FleetRuntimeStorageAccess:
             runtime_type, preferred_target_id, runtime_pool
         )
         if not targets:
-            raise RuntimeDriverError(
+            raise StoragePoolUnavailableError(
                 "No healthy Runtime Target can access shared storage."
             )
         return targets
@@ -213,7 +232,11 @@ class FleetRuntimeStorageAccess:
         preferred = case(
             (RuntimeTargetORM.id == preferred_target_id, 0), else_=1
         )
-        async with self._session_factory() as session:
+        async with (
+            nullcontext(self._bound_session)
+            if self._bound_session is not None
+            else self._session_factory()
+        ) as session:
             return list(
                 await session.scalars(
                     select(RuntimeTargetORM)

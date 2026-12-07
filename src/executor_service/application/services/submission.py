@@ -1,5 +1,6 @@
 """Execution submission command handler."""
 
+import logging
 from collections.abc import Mapping
 from uuid import UUID
 
@@ -38,6 +39,8 @@ from executor_service.domain.tenants import (
     RESERVED_TENANT_IDS,
     is_valid_tenant_id,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class ExecutionSubmissionCommands:
@@ -160,6 +163,10 @@ class ExecutionSubmissionCommands:
                 await uow.commit()
         except PersistenceConflictError:
             # A concurrent request committed the same key after the lookup.
+            # This Execution was rolled back for certain: its snapshots
+            # belong to nothing. Any other failure may have committed, so
+            # its snapshots stay.
+            await self._discard_sources(execution)
             async with self._support.uow_factory() as uow:
                 existing = await self._existing(
                     uow, command, request_fingerprint
@@ -171,6 +178,17 @@ class ExecutionSubmissionCommands:
             execution=execution,
             operation_id=operation.id,
         )
+
+    async def _discard_sources(self, execution: Execution) -> None:
+        try:
+            await self._support.discard_execution_sources(execution)
+        except Exception:
+            # Cleanup must not hide the conflict it follows.
+            logger.exception(
+                "Failed to discard uncommitted Execution sources "
+                "execution_id=%s",
+                execution.id,
+            )
 
     @staticmethod
     async def _existing(

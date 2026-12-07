@@ -17,6 +17,12 @@ from executor_service.application.commands import (
     SubmitExecutionCommand,
 )
 from executor_service.application.services import ExecutionService
+from executor_service.application.services.submission import (
+    ExecutionSubmissionCommands,
+)
+from executor_service.application.services.types import (
+    ExecutionCommandResult,
+)
 from executor_service.domain.enums import (
     ExecutionStatus,
     FailureType,
@@ -37,6 +43,7 @@ from executor_service.domain.errors import (
     UnsupportedRuntimeProfileError,
 )
 from executor_service.domain.models import Execution, utc_now
+from executor_service.domain.ports import UnitOfWork
 from executor_service.domain.runtime import RuntimeOffering
 from executor_service.infrastructure.db.models import (
     ExecutionOperationORM,
@@ -298,6 +305,10 @@ async def _waiting_multi(
     return execution
 
 
+def _source_files(root: Path) -> list[Path]:
+    return list(root.rglob("sources/*.py"))
+
+
 def _during_snapshot(
     monkeypatch: pytest.MonkeyPatch,
     action: Callable[[], Awaitable[None]],
@@ -380,6 +391,7 @@ async def test_submit_repeated_while_its_sources_are_written_returns_one(
 async def test_operation_checks_the_state_again_after_its_sources_are_written(
     execution_service: ExecutionService,
     engine: AsyncEngine,
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     execution = await _waiting_multi(execution_service, engine, "raced")
@@ -408,6 +420,52 @@ async def test_operation_checks_the_state_again_after_its_sources_are_written(
     stored = await execution_service.get(execution.id)
     assert stored.status == ExecutionStatus.CANCEL_REQUESTED
     assert len(stored.steps) == 1
+    assert len(_source_files(tmp_path)) == 1
+
+
+@pytest.mark.parametrize("same_request", [True, False])
+async def test_submit_losing_a_key_race_removes_its_snapshots(
+    execution_service: ExecutionService,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    same_request: bool,
+) -> None:
+    winner = await execution_service.submit(submit_command())
+    executions = tmp_path / "executor" / "executions"
+    assert [path.name for path in executions.iterdir()] == [str(winner.id)]
+    lookup = ExecutionSubmissionCommands._existing
+    lookups = 0
+
+    async def racing_lookup(
+        uow: UnitOfWork,
+        command: SubmitExecutionCommand,
+        request_fingerprint: str,
+    ) -> ExecutionCommandResult | None:
+        # The first lookup runs before the winner commits.
+        nonlocal lookups
+        lookups += 1
+        if lookups == 1:
+            return None
+        return await lookup(uow, command, request_fingerprint)
+
+    monkeypatch.setattr(
+        ExecutionSubmissionCommands, "_existing", staticmethod(racing_lookup)
+    )
+    command = submit_command()
+    if not same_request:
+        command = replace(
+            command,
+            steps=(replace(command.steps[0], code="print('other')"),),
+        )
+
+    if same_request:
+        loser = await execution_service.submit(command)
+        assert loser.id == winner.id
+    else:
+        with pytest.raises(IdempotencyConflictError):
+            await execution_service.submit(command)
+
+    assert [path.name for path in executions.iterdir()] == [str(winner.id)]
 
 
 async def test_submit_get_cancel_and_idempotency(
@@ -861,3 +919,32 @@ async def test_accepted_command_reports_its_commit_and_a_rejected_one_does_not(
 
     await service.submit(submit_command("wake-accepted"))
     assert commits == 1
+
+
+async def test_concurrent_duplicate_append_keeps_only_winning_sources(
+    execution_service, engine, monkeypatch, tmp_path
+):
+    execution = await _waiting_multi(
+        execution_service, engine, "duplicate-sources"
+    )
+    command = CreateOperationCommand(
+        execution_id=execution.id,
+        idempotency_key="duplicate-append",
+        expected_version=2,
+        steps=(StepSpec(sequence=1, code="answer = 42"),),
+    )
+
+    async def competing_append():
+        await execution_service.create_operation(command)
+
+    _during_snapshot(monkeypatch, competing_append)
+    result = await execution_service.create_operation_result(command)
+    assert len(result.execution.steps) == 1
+    assert result.execution.steps[0].code_hash
+    assert set(
+        path.relative_to(tmp_path).as_posix()
+        for path in _source_files(tmp_path)
+    ) == {
+        step.source_snapshot_path
+        for step in (await execution_service.get(execution.id)).steps
+    }

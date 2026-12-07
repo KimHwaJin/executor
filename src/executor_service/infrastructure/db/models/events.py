@@ -32,6 +32,13 @@ from executor_service.infrastructure.db.models.common import (
 )
 
 
+class PurgedStreamTenantORM(Base):
+    """Keep stream retention working after a tenant's last execution is purged."""
+
+    __tablename__ = "purged_stream_tenants"
+    tenant_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+
+
 class ExecutionEventSequenceORM(Base):
     __tablename__ = "execution_event_sequences"
     __table_args__ = (

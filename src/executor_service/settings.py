@@ -212,6 +212,7 @@ class Settings(BaseSettings):
     execution_max_steps_per_execution: int = Field(default=1000, ge=1)
     # Executions one Worker runs at once. Keeps a backlog's claims bounded
     # and spreads work across replicas.
+    execution_worker_max_cancellations: int = Field(default=4, ge=1)
     execution_worker_max_active: int = Field(default=20, ge=1)
     execution_lease_seconds: int = Field(default=60, ge=30)
     execution_heartbeat_seconds: int = Field(default=15, ge=5)

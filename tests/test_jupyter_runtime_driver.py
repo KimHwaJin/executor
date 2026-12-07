@@ -590,7 +590,10 @@ async def test_start_execution_submits_once_per_request_id() -> None:
 
     def handler(request: httpx.Request) -> httpx.Response:
         requests.append(request)
-        return httpx.Response(next(statuses), json={})
+        status = next(statuses)
+        return httpx.Response(
+            status, json={"created": status == 201, "instance_id": "p1"}
+        )
 
     driver = JupyterRuntimeDriver("http://jupyter.invalid", "secret")
     await driver._client.aclose()
@@ -613,6 +616,119 @@ async def test_start_execution_submits_once_per_request_id() -> None:
     }
 
 
+async def test_start_execution_runs_only_on_the_expected_kernel_process() -> (
+    None
+):
+    requests: list[httpx.Request] = []
+    responses = iter(
+        [
+            httpx.Response(201, json={"created": True, "instance_id": "p1"}),
+            httpx.Response(200, json={"created": False, "instance_id": "p1"}),
+            httpx.Response(409, json={"code": "kernel_instance_changed"}),
+            httpx.Response(409, json={"code": "something_else"}),
+        ]
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return next(responses)
+
+    driver = JupyterRuntimeDriver("http://jupyter.invalid", "secret")
+    await driver._client.aclose()
+    driver._client = httpx.AsyncClient(
+        transport=httpx.MockTransport(handler),
+        base_url="http://jupyter.invalid",
+    )
+    try:
+        assert (
+            await driver.start_execution("kernel-1", _REQUEST_ID, "a") == "p1"
+        )
+        assert (
+            await driver.start_execution("kernel-1", _REQUEST_ID, "b", "p1")
+            == "p1"
+        )
+        with pytest.raises(RuntimeSessionLostError, match="restarted"):
+            await driver.start_execution("kernel-1", _REQUEST_ID, "c", "p1")
+        with pytest.raises(RuntimeDriverError) as conflict:
+            await driver.start_execution("kernel-1", _REQUEST_ID, "d", "p1")
+    finally:
+        await driver.close()
+
+    assert not isinstance(conflict.value, RuntimeSessionLostError)
+    assert "expected_instance_id" not in json.loads(requests[0].content)
+    assert json.loads(requests[1].content)["expected_instance_id"] == "p1"
+
+
+@pytest.mark.parametrize(
+    "damaged",
+    [
+        httpx.Response(201, text='{"created": tr'),
+        httpx.Response(201, json={}),
+        httpx.Response(201, json=["created"]),
+        httpx.Response(201, json={"created": True, "instance_id": 7}),
+        httpx.Response(201, json={"created": True}),
+        httpx.Response(201, json={"created": True, "instance_id": None}),
+        httpx.Response(201, json={"created": True, "instance_id": ""}),
+        httpx.Response(200, json={"created": False}),
+    ],
+)
+async def test_damaged_start_response_is_asked_again_not_trusted(
+    monkeypatch: pytest.MonkeyPatch, damaged: httpx.Response
+) -> None:
+    responses = iter(
+        [
+            damaged,
+            httpx.Response(200, json={"created": False, "instance_id": "p1"}),
+        ]
+    )
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return next(responses)
+
+    driver = JupyterRuntimeDriver("http://jupyter.invalid", "secret")
+    await driver._client.aclose()
+    driver._client = httpx.AsyncClient(
+        transport=httpx.MockTransport(handler),
+        base_url="http://jupyter.invalid",
+    )
+    monkeypatch.setattr(
+        "executor_service.infrastructure.jupyter.execution."
+        "_RECONNECT_DELAY_SECONDS",
+        0,
+    )
+    try:
+        instance = await driver.start_execution("kernel-1", _REQUEST_ID, "a")
+    finally:
+        await driver.close()
+
+    # The resent request reads the process from the journal header.
+    assert instance == "p1"
+    assert [json.loads(r.content)["request_id"] for r in requests] == [
+        str(_REQUEST_ID)
+    ] * 2
+
+
+async def test_damaged_start_responses_give_up_after_the_reconnect_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    driver = JupyterRuntimeDriver("http://jupyter.invalid", "secret")
+    await driver._client.aclose()
+    driver._client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _r: httpx.Response(201, json={})),
+        base_url="http://jupyter.invalid",
+    )
+    driver._execution._reconnect_seconds = 0
+    try:
+        with pytest.raises(RuntimeDriverError) as error:
+            await driver.start_execution("kernel-1", _REQUEST_ID, "a")
+    finally:
+        await driver.close()
+
+    assert not isinstance(error.value, RuntimeSessionLostError)
+
+
 async def test_start_execution_resubmits_after_a_lost_response(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -623,7 +739,7 @@ async def test_start_execution_resubmits_after_a_lost_response(
         attempts += 1
         if attempts == 1:
             raise httpx.ReadTimeout("lost response", request=request)
-        return httpx.Response(200, json={"created": False})
+        return httpx.Response(200, json={"created": False, "instance_id": "p"})
 
     driver = JupyterRuntimeDriver("http://jupyter.invalid", "secret")
     await driver._client.aclose()
@@ -1098,12 +1214,15 @@ async def test_list_session_ids_reads_every_kernel_in_one_request() -> None:
     assert requests == [("GET", "/api/kernels")]
 
 
-async def test_list_session_ids_rejects_an_invalid_response() -> None:
+@pytest.mark.parametrize(
+    "payload", [{}, "", [{"name": "no id"}], [{"id": None}], [{"id": ""}]]
+)
+async def test_list_session_ids_rejects_an_invalid_response(payload) -> None:
     driver = JupyterRuntimeDriver("http://jupyter.invalid", "secret")
     await driver._client.aclose()
     driver._client = httpx.AsyncClient(
         transport=httpx.MockTransport(
-            lambda _request: httpx.Response(200, json=[{"name": "no id"}])
+            lambda _request: httpx.Response(200, json=payload)
         ),
         base_url="http://jupyter.invalid",
     )

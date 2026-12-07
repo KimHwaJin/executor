@@ -57,7 +57,7 @@ is applied. Normal contiguous delivery performs no recovery query.
 
 Every Worker polls PostgreSQL once a second:
 
-1. Every `CANCEL_REQUESTED` Execution this Worker may claim is dispatched: one still running under
+1. Each Pod dispatches up to `EXECUTION_WORKER_MAX_CANCELLATIONS` concurrent cancellations (default 4). An Execution still running under
    another Worker's live lease is left to that Worker. Cancellations need no Runtime capacity.
 2. Running Steps released for handover, then `QUEUED` and `FINALIZING` Executions, are dispatched
    only up to the Worker's free slots (`EXECUTION_WORKER_MAX_ACTIVE` minus its active jobs),
@@ -82,6 +82,7 @@ pass has run 60 seconds; the rest waits for the next pass. Each tenant Stream is
 one exact `XTRIM ... MINID <cutoff>`; while Redis is down or denies it, the pass logs a warning and
 leaves trimming to the next pass.
 
+- An ALL purge retains the tenant ID in PostgreSQL so stream trimming continues after the last Execution is removed.
 - Every tenant Stream is time-trimmed after
   `REDIS_EVENT_RETENTION_SECONDS`. An Agent offline beyond
   that window recovers from durable PostgreSQL history by `event_sequence`.

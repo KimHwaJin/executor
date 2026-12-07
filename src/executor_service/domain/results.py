@@ -77,6 +77,14 @@ class ExecutionResultStore(Protocol):
         sources: Sequence[tuple[UUID, str]],
     ) -> list[ExecutionSourceReference]: ...
 
+    async def discard_operation_sources(
+        self, execution_id: UUID, operation_id: UUID
+    ) -> None: ...
+
+    async def discard_execution_sources(
+        self, execution_id: UUID, relative_paths: Sequence[str]
+    ) -> None: ...
+
     async def read_source(
         self, reference: ExecutionSourceReference, *, cached: bool = False
     ) -> str: ...

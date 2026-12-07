@@ -56,6 +56,7 @@ class RuntimeTargetORM(Base):
     id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True), primary_key=True, default=uuid4
     )
+    probe_generation: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
     name: Mapped[str] = mapped_column(String(255), nullable=False, unique=True)
     runtime_type: Mapped[RuntimeType] = mapped_column(
         enum_type(RuntimeType, "runtime_target_type"),

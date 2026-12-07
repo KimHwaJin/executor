@@ -17,8 +17,11 @@ from executor_service.domain.results import (
 )
 from executor_service.domain.runtime import (
     ExecutionCompletionError,
+    ReservableKernelDriver,
     RuntimeDriver,
+    RuntimeKernelNotStartedError,
     RuntimeStorageSnapshot,
+    RuntimeUnreachableError,
 )
 from executor_service.infrastructure.artifacts import ExecutionArtifactManager
 from executor_service.infrastructure.execution_leases import (
@@ -108,14 +111,40 @@ class StepFlow:
             target_id=target_id,
         )
 
+    async def reserve_session(
+        self, driver: RuntimeDriver, lease: ExecutionLease
+    ) -> str | None:
+        if isinstance(driver, ReservableKernelDriver):
+            session_id = await driver.reserve_session()
+            await self._step_executor.reserve_runtime_session(
+                lease, session_id
+            )
+            return session_id
+        return None
+
     async def start_session(
         self,
         driver: RuntimeDriver,
         execution: Execution,
         workspace: ExecutionWorkspace,
         target_id: UUID,
+        reserved_id: str | None,
     ) -> str:
         """Start a new kernel and return its runtime session ID."""
+        if reserved_id is not None and isinstance(
+            driver, ReservableKernelDriver
+        ):
+            await run_runtime_operation(
+                "executor.runtime.session.start",
+                driver.start_reserved_session(
+                    reserved_id,
+                    execution.runtime_profile,
+                    workspace.runtime_relative_path,
+                ),
+                execution_id=execution.id,
+                target_id=target_id,
+            )
+            return reserved_id
         return await run_runtime_operation(
             "executor.runtime.session.start",
             driver.start_session(
@@ -127,21 +156,47 @@ class StepFlow:
         )
 
     async def requeue_unstarted(
-        self, lease: ExecutionLease, target_id: UUID, error: Exception
+        self,
+        lease: ExecutionLease,
+        target_id: UUID,
+        driver: RuntimeDriver,
+        session_id: str | None,
+        error: Exception,
     ) -> bool:
         """Give an Execution whose kernel never started back to the queue.
 
         True when this job is done with it: requeued, or the lease is gone.
         """
+        if session_id is None:
+            if not isinstance(error, RuntimeUnreachableError):
+                return False
+        elif not isinstance(error, RuntimeKernelNotStartedError):
+            return False
         try:
-            return await self._claimer.requeue_unstarted(
+            requeued = await self._claimer.requeue_unstarted(
                 lease,
                 target_id,
                 f"{type(error).__name__}: Runtime session start failed",
+                reserved_id=session_id,
             )
         except ExecutionLeaseLostError:
             self.log_lease_lost(lease)
             return True
+        if requeued and session_id is not None:
+            # This ID is unique to the old attempt. An abandoned reservation
+            # expires without launching a kernel if deletion cannot finish.
+            try:
+                async with asyncio.timeout(
+                    self._settings.execution_shutdown_cleanup_seconds
+                ):
+                    await driver.delete_session(session_id)
+            except Exception as exc:
+                logger.warning(
+                    "Could not release unused reservation execution_id=%s error_type=%s",
+                    lease.execution_id,
+                    type(exc).__name__,
+                )
+        return requeued
 
     async def start(
         self,

@@ -153,6 +153,19 @@ The journal is released only after the Step result is committed.
 The previous owner is fenced out: its writes fail on the new token, and it never interrupts or
 deletes a kernel it no longer owns.
 
+The extension writes the terminal entry to a separate file beside the journal. It writes the whole
+entry to a temporary file, fsyncs it off the event loop, and renames it into place. Followers see
+the end only after that rename. If any of those steps fails, the Step ends as `LOST`, and a
+restarted extension that finds no end file also reports `LOST`, so a refused `COMPLETED` never
+appears later.
+
+Every Step after an Execution's first one runs only on the first Step's kernel process. The
+extension reports the process as `instance_id` when it accepts a request, and again when the same
+request ID is resent. The Executor stores it in `executions.runtime_instance_id`. Later Steps send
+it as `expected_instance_id`, and the extension refuses a restarted kernel with
+`409 kernel_instance_changed` without sending the code. The Executor treats a start response
+without a non-empty `instance_id` as damaged and asks again with the same request ID.
+
 If the kernel itself is lost (the extension reports `LOST` or the journal returns 404), the Step
 fails with `RUNTIME_SESSION_LOST`. A stream that cannot reconnect within
 `JUPYTER_STREAM_RECONNECT_SECONDS` fails as a Runtime driver error. Either way, output received so

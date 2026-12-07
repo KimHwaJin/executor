@@ -23,14 +23,19 @@ def _load_jupyter_server_extension(server_app: Any) -> None:
         FileDeleteHandler,
         FileMetadataHandler,
         FileWriteHandler,
+        KernelReserveHandler,
         KernelUsageHandler,
         ManifestReadHandler,
         NotebookPrepareHandler,
         NotebookProjectHandler,
         NotebookReadHandler,
+        ReservedKernelHandler,
         ResourceStatusHandler,
         WorkspaceDeleteHandler,
         WorkspacePrepareHandler,
+    )
+    from executor_resource_extension.kernel_reservations import (
+        KernelReservations,
     )
     from executor_resource_extension.kernel_state import KernelStateObserver
     from executor_resource_extension.storage import RuntimeStorage
@@ -46,9 +51,24 @@ def _load_jupyter_server_extension(server_app: Any) -> None:
     web_app.settings["executor_journals"] = ExecutionJournals.from_environment(
         KernelStateObserver()
     )
+
+    web_app.settings["executor_kernel_reservations"] = KernelReservations()
     web_app.add_handlers(
         ".*$",
         [
+            (
+                url_path_join(base_url, "executor", "kernel-reservations"),
+                KernelReserveHandler,
+            ),
+            (
+                url_path_join(
+                    base_url,
+                    "executor",
+                    "kernel-reservations",
+                    "([0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12})",
+                ),
+                ReservedKernelHandler,
+            ),
             (
                 url_path_join(
                     base_url, "executor", "kernels", "([^/]+)", "executions"

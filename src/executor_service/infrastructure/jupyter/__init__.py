@@ -91,6 +91,16 @@ class JupyterRuntimeDriver:
     async def kernel_usage(self) -> tuple[RuntimeKernelUsage, ...]:
         return await self._observability.kernel_usage()
 
+    async def reserve_session(self) -> str:
+        return await self._sessions.reserve()
+
+    async def start_reserved_session(
+        self, session_id: str, profile: str, working_directory: str
+    ) -> None:
+        await self._sessions.start_reserved(
+            session_id, profile, working_directory
+        )
+
     async def start_session(self, profile: str, working_directory: str) -> str:
         return await self._sessions.start(profile, working_directory)
 
@@ -115,9 +125,15 @@ class JupyterRuntimeDriver:
         return await self._sessions.list_ids()
 
     async def start_execution(
-        self, session_id: str, request_id: UUID, code: str
-    ) -> None:
-        await self._execution.start(session_id, request_id, code)
+        self,
+        session_id: str,
+        request_id: UUID,
+        code: str,
+        expected_instance_id: str | None = None,
+    ) -> str:
+        return await self._execution.start(
+            session_id, request_id, code, expected_instance_id
+        )
 
     async def follow_execution(
         self,

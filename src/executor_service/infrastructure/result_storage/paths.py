@@ -18,6 +18,10 @@ class ResultStoragePaths:
     def __init__(self, root: Path) -> None:
         self.root = root.resolve()
 
+    def execution_relative(self, execution_id: UUID) -> Path:
+        """The directory holding everything stored for one Execution."""
+        return RESULT_DIRECTORY.joinpath(str(execution_id))
+
     def sources_relative(self, execution_id: UUID, operation_id: UUID) -> Path:
         """The directory holding one Operation's source snapshots."""
         return RESULT_DIRECTORY.joinpath(

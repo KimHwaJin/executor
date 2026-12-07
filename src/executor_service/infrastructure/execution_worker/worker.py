@@ -171,12 +171,12 @@ class ExecutionWorker:
             target_selector=self._target_selector,
             worker_id=self._worker_id,
             max_active_jobs=settings.execution_worker_max_active,
+            max_cancellations=settings.execution_worker_max_cancellations,
         )
         self._multi_lifecycle = MultiLifecycleAuditor(
             session_factory,
             self._driver_provider,
-            self._dispatcher,
-            self._cancellation,
+            self._work_admission,
             self._session_recovery,
             queue_timeout_seconds=settings.execution_queue_timeout_seconds,
         )

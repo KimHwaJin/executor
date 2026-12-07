@@ -49,6 +49,18 @@ class RuntimeUnreachableError(RuntimeDriverError):
     """The runtime did not answer: no connection, or a gateway error."""
 
 
+class RuntimeCommunicationError(RuntimeUnreachableError):
+    """A transport or gateway failure prevented a usable response."""
+
+
+class RuntimeConnectionFailedError(RuntimeCommunicationError):
+    """The connection failed before the request was sent."""
+
+
+class RuntimeKernelNotStartedError(RuntimeDriverError):
+    """Activation of a reserved kernel definitively did not start it."""
+
+
 class RuntimeSessionLostError(RuntimeDriverError):
     """The runtime process executing the request disappeared or restarted."""
 
@@ -308,6 +320,17 @@ class RuntimeStorage(Protocol):
         ...
 
 
+@runtime_checkable
+class ReservableKernelDriver(Protocol):
+    """Reserve a cleanup address before launching the kernel process."""
+
+    async def reserve_session(self) -> str: ...
+    async def start_reserved_session(
+        self, session_id: str, profile: str, working_directory: str
+    ) -> None: ...
+
+
+@runtime_checkable
 class RuntimeDriver(RuntimeStorage, Protocol):
     async def close(self) -> None: ...
 
@@ -342,9 +365,19 @@ class RuntimeDriver(RuntimeStorage, Protocol):
         ...
 
     async def start_execution(
-        self, session_id: str, request_id: UUID, code: str
-    ) -> None:
-        """Submit code at most once per request ID; the Runtime records it."""
+        self,
+        session_id: str,
+        request_id: UUID,
+        code: str,
+        expected_instance_id: str | None = None,
+    ) -> str:
+        """Submit code at most once per request ID; the Runtime records it.
+
+        Returns the kernel process the code went to; a resent request
+        returns the same one. With ``expected_instance_id`` the code is sent
+        only to that process: a restarted kernel raises
+        RuntimeSessionLostError.
+        """
         ...
 
     async def follow_execution(

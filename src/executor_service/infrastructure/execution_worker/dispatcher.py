@@ -29,6 +29,15 @@ class ExecutionJobDispatcher:
     def active_job_count(self) -> int:
         return len(self._jobs)
 
+    @property
+    def cancellation_ids(self) -> set[UUID]:
+        return {
+            execution_id
+            for execution_id, task in self._jobs.items()
+            if task.get_name() == f"cancellation-{execution_id}"
+            and not task.done()
+        }
+
     def set_accepting(self, accepting: bool) -> None:
         self._accepting = accepting
 

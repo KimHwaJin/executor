@@ -2,7 +2,7 @@
 
 import logging
 from datetime import datetime
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -58,8 +58,12 @@ class RuntimeTargetProber:
         actor_client: str | None = None,
         actor_id: str | None = None,
     ) -> RuntimeTargetView:
-        async with self._session_factory() as session:
-            target = await required_target(session, target_id)
+        generation = uuid4()
+        async with self._session_factory() as session, session.begin():
+            target = await required_target(session, target_id, lock=True)
+            if target.enabled:
+                target.probe_generation = generation
+            last_check = target.last_health_check_at
             credential = self._credentials.resolve(
                 target.credential_ref, target.credential_ciphertext
             )
@@ -79,6 +83,7 @@ class RuntimeTargetProber:
         error: str | None = None
         resource: RuntimeResourceObservation | None = None
         resource_error: str | None = None
+        status_requested_at = utc_now()
         try:
             status = await driver.status()
         except Exception as exc:
@@ -150,7 +155,9 @@ class RuntimeTargetProber:
         async with self._session_factory() as session, session.begin():
             target = await required_target(session, target_id, lock=True)
             if (
-                target.connection_config != observed_config
+                target.probe_generation != generation
+                or target.last_health_check_at != last_check
+                or target.connection_config != observed_config
                 or target.credential_ciphertext != observed_credential
                 or target.pool != observed_pool
             ):
@@ -171,7 +178,7 @@ class RuntimeTargetProber:
                 target.last_health_error = error
                 if error is None and active_session_count is not None:
                     target.active_session_count = active_session_count
-                    target.session_count_observed_at = checked_at
+                    target.session_count_observed_at = status_requested_at
                 target.resource_last_check_at = utc_now()
                 target.resource_last_error = resource_error
                 if resource is not None:

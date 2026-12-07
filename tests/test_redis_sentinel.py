@@ -2,6 +2,7 @@
 
 import sys
 from types import ModuleType
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -11,8 +12,8 @@ from executor_service.infrastructure.redis_client import create_redis_client
 from executor_service.settings import Settings
 
 
-def _sentinel_settings(**overrides: object) -> Settings:
-    values: dict[str, object] = {
+def _sentinel_settings(**overrides: Any) -> Settings:
+    values: dict[str, Any] = {
         "redis_mode": "sentinel",
         "redis_sentinel_host": "sentinel.test",
         "redis_sentinel_port": 26380,

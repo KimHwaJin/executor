@@ -28,6 +28,7 @@ def test_public_module_registers_complete_model_metadata() -> None:
         "maintenance_run_targets",
         "maintenance_runs",
         "outbox_events",
+        "purged_stream_tenants",
         "runtime_target_purges",
         "runtime_targets",
         "runtime_user_ids",

@@ -81,7 +81,7 @@ async def test_reconcile_takes_only_free_slots_and_rotates(
 
     processor = WorkAdmissionProcessor(
         factory,
-        Mock(dispatch=dispatch, active_job_count=1),
+        Mock(dispatch=dispatch, cancellation_ids=set(), active_job_count=1),
         AsyncMock(),
         AsyncMock(),
         target_selector=Mock(admits=AsyncMock(return_value=True)),
@@ -115,7 +115,9 @@ async def test_full_worker_dispatches_only_cancellations(
         coroutine.close()
         seen.append(execution_id)
 
-    dispatcher = Mock(dispatch=dispatch, active_job_count=3)
+    dispatcher = Mock(
+        dispatch=dispatch, cancellation_ids=set(), active_job_count=3
+    )
     processor = WorkAdmissionProcessor(
         create_session_factory(engine),
         dispatcher,
@@ -172,7 +174,7 @@ async def test_cancellation_under_another_live_lease_is_left_to_its_owner(
 
     processor = WorkAdmissionProcessor(
         factory,
-        Mock(dispatch=dispatch, active_job_count=3),
+        Mock(dispatch=dispatch, cancellation_ids=set(), active_job_count=3),
         AsyncMock(),
         AsyncMock(),
         target_selector=Mock(admits=AsyncMock(return_value=True)),
@@ -217,7 +219,7 @@ async def test_released_steps_take_only_free_slots_oldest_first(
 
     processor = WorkAdmissionProcessor(
         factory,
-        Mock(dispatch=dispatch, active_job_count=1),
+        Mock(dispatch=dispatch, cancellation_ids=set(), active_job_count=1),
         AsyncMock(),
         AsyncMock(),
         target_selector=Mock(admits=AsyncMock(return_value=True)),
@@ -448,3 +450,43 @@ async def test_full_targets_spare_new_runs_a_claim(
         )
     assert await worker._work_admission.reconcile() == 2
     assert set(dispatched) == {waiting.id, retained.id}
+
+
+async def test_reconcile_caps_cancellations_over_multiple_passes(
+    execution_service, engine
+):
+    from executor_service.infrastructure.execution_worker.dispatcher import (
+        ExecutionJobDispatcher,
+    )
+
+    ids = [
+        (await execution_service.submit(_command(str(index)))).id
+        for index in range(7)
+    ]
+    factory = create_session_factory(engine)
+    async with factory() as session, session.begin():
+        await session.execute(
+            update(ExecutionORM)
+            .where(ExecutionORM.id.in_(ids))
+            .values(status=ExecutionStatus.CANCEL_REQUESTED)
+        )
+    dispatcher = ExecutionJobDispatcher()
+    release = asyncio.Event()
+    cancellation = Mock(cancel=lambda _execution_id: release.wait())
+    admission = WorkAdmissionProcessor(
+        factory,
+        dispatcher,
+        AsyncMock(),
+        cancellation,
+        target_selector=Mock(),
+        worker_id="worker",
+        max_active_jobs=6,
+        max_cancellations=2,
+    )
+    try:
+        assert await admission.reconcile() == 2
+        assert len(dispatcher.cancellation_ids) == 2
+        assert await admission.reconcile() == 0
+    finally:
+        release.set()
+        await dispatcher.wait_idle()

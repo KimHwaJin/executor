@@ -13,6 +13,7 @@ from executor_service.domain.enums import (
 )
 from executor_service.domain.runtime import (
     RuntimeByteRange,
+    RuntimeCommunicationError,
     RuntimeDriverError,
     RuntimeFileContent,
     RuntimeFileMetadata,
@@ -24,6 +25,7 @@ from executor_service.infrastructure.runtime_registry import (
 )
 from executor_service.infrastructure.runtime_storage import (
     FleetRuntimeStorageAccess,
+    StoragePoolUnavailableError,
 )
 from executor_service.settings import Settings
 from tests.runtime_credentials import runtime_credential_fields
@@ -336,3 +338,56 @@ async def test_runtime_storage_reports_all_target_failures(
             "shared/execution.ipynb",
             runtime_pool=RuntimePool.INTERACTIVE,
         )
+
+
+async def test_bound_storage_uses_only_callers_connection(engine, monkeypatch):
+    from unittest.mock import Mock
+
+    target = await _target(
+        engine,
+        name="bound",
+        endpoint="http://bound",
+        pool=RuntimePool.INTERACTIVE,
+    )
+    access = _access(engine, DriverFactory({"http://bound": {}}))
+    monkeypatch.setattr(
+        access,
+        "_session_factory",
+        Mock(side_effect=AssertionError("nested checkout")),
+    )
+    async with create_session_factory(engine)() as session, session.begin():
+        for operation in ("text_write", "read", "notebook_write"):
+            await _storage_operation(
+                access.using_session(session),
+                operation,
+                RuntimePool.INTERACTIVE,
+                target,
+            )
+
+
+@pytest.mark.parametrize("first_is_path_error", [False, True])
+async def test_pool_failure_requires_all_targets_to_have_communication_failures(
+    engine: AsyncEngine,
+    first_is_path_error: bool,
+) -> None:
+    for name in ("a", "b"):
+        await _target(engine, name=name, endpoint=f"http://{name}")
+    factory = DriverFactory(
+        {
+            "http://a": RuntimeDriverError("invalid path")
+            if first_is_path_error
+            else RuntimeCommunicationError("timeout"),
+            "http://b": RuntimeCommunicationError("refused"),
+        }
+    )
+    with pytest.raises(RuntimeDriverError) as error:
+        await _access(engine, factory).read_notebook(
+            RuntimeType.JUPYTER,
+            None,
+            "file",
+            runtime_pool=RuntimePool.INTERACTIVE,
+        )
+    assert isinstance(error.value, StoragePoolUnavailableError) == (
+        not first_is_path_error
+    )
+    assert factory.created == ["http://a", "http://b"]

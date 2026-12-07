@@ -224,6 +224,11 @@ class ExecutionORM(Base):
     runtime_session_id: Mapped[str | None] = mapped_column(
         String(255), nullable=True
     )
+    # The kernel process of runtime_session_id that ran this Execution's
+    # first Step. Later Steps run only on it: a restart loses their state.
+    runtime_instance_id: Mapped[str | None] = mapped_column(
+        String(255), nullable=True
+    )
     workspace_path: Mapped[str | None] = mapped_column(Text, nullable=True)
     notebook_path: Mapped[str | None] = mapped_column(Text, nullable=True)
     notebook_projection_status: Mapped[NotebookProjectionStatus] = (
@@ -317,6 +322,7 @@ class ExecutionORM(Base):
     )
     # When a purge removed the Steps, events and stored results and left
     # this row for the Artifacts that still point at it.
+    purge_retry_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     records_purged_at: Mapped[datetime | None] = mapped_column(
         UTCDateTime(), nullable=True
     )

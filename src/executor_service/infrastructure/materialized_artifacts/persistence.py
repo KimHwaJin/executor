@@ -15,6 +15,7 @@ from executor_service.domain.errors import (
     ExecutionNotFoundError,
     IdempotencyConflictError,
 )
+from executor_service.domain.models import utc_now
 from executor_service.domain.runtime import RuntimeFileMetadata
 from executor_service.infrastructure.db.models import (
     CommandReceiptORM,
@@ -152,40 +153,50 @@ class MaterializedArtifactPersistence:
                     ExecutionArtifactORM.identity_hash == identity_hash
                 )
             )
-            if artifact is None:
+            if artifact is None or artifact.status == ArtifactStatus.DELETED:
                 execution = await session.get(
                     ExecutionORM, command.execution_id
                 )
                 if execution is None:
                     raise ArtifactRegistrationError("Execution is missing.")
-                artifact = ExecutionArtifactORM(
-                    id=artifact_id,
-                    execution_id=command.execution_id,
-                    execution_attempt_id=None,
-                    execution_step_id=None,
-                    execution_step_attempt_id=None,
-                    artifact_type=command.artifact_type,
-                    storage_type=ArtifactStorageType.PV,
-                    status=ArtifactStatus.AVAILABLE,
-                    name=name,
-                    description=command.description,
-                    uri=artifact_uri(execution.runtime_type, file.path),
-                    relative_path=file.path,
-                    media_type=media_type,
-                    size_bytes=file.size_bytes,
-                    checksum_sha256=file.checksum_sha256,
-                    artifact_metadata={
+                values = {
+                    "artifact_type": command.artifact_type,
+                    "status": ArtifactStatus.AVAILABLE,
+                    "name": name,
+                    "description": command.description,
+                    "uri": artifact_uri(execution.runtime_type, file.path),
+                    "relative_path": file.path,
+                    "media_type": media_type,
+                    "size_bytes": file.size_bytes,
+                    "checksum_sha256": file.checksum_sha256,
+                    "artifact_metadata": {
                         **command.metadata,
                         "materialization": "agent-authored-text",
                         "source_type": command.source_type.value,
                     },
-                    identity_hash=identity_hash,
-                    created_by_client=command.actor_client,
-                    created_by=command.actor_id,
-                    updated_by_client=command.actor_client,
-                    updated_by=command.actor_id,
-                )
-                session.add(artifact)
+                    "updated_by_client": command.actor_client,
+                    "updated_by": command.actor_id,
+                }
+                if artifact is None:
+                    artifact = ExecutionArtifactORM(
+                        id=artifact_id,
+                        execution_id=command.execution_id,
+                        execution_attempt_id=None,
+                        execution_step_id=None,
+                        execution_step_attempt_id=None,
+                        storage_type=ArtifactStorageType.PV,
+                        identity_hash=identity_hash,
+                        created_by_client=command.actor_client,
+                        created_by=command.actor_id,
+                        **values,
+                    )
+                    session.add(artifact)
+                else:
+                    # A purge deleted the file this command just wrote
+                    # again: the same row describes it, as written now.
+                    for field, value in values.items():
+                        setattr(artifact, field, value)
+                    artifact.updated_at = utc_now()
             artifact_id = artifact.id
             repeated.result = {
                 "artifact_id": str(artifact_id),

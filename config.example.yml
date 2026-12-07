@@ -272,6 +272,8 @@ EXECUTION_MAX_STEPS_PER_EXECUTION: 1000
 # Pod 하나가 동시에 처리하는 실행 수. 대기 작업을 여러 Pod에 나눠
 # 가져가게 하므로 HPA로 Pod가 늘면 처리량도 늘어난다.
 EXECUTION_WORKER_MAX_ACTIVE: 20
+# Pod 하나에서 동시에 처리할 취소 요청 수. 초과분은 DB에 대기한다.
+EXECUTION_WORKER_MAX_CANCELLATIONS: 4
 # 실행 소유권(lease) 유효 초. Pod가 죽으면 이 시간 뒤 다른 Pod가 이어받는다.
 # 최소 30, 아래 heartbeat보다 커야 한다.
 EXECUTION_LEASE_SECONDS: 60

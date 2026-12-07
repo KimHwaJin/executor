@@ -32,12 +32,6 @@ from executor_service.infrastructure.db.models import (
     ExecutionORM,
     RuntimeTargetORM,
 )
-from executor_service.infrastructure.execution_worker.cancellation import (
-    CancellationProcessor,
-)
-from executor_service.infrastructure.execution_worker.dispatcher import (
-    ExecutionJobDispatcher,
-)
 from executor_service.infrastructure.execution_worker.event_writer import (
     add_execution_completed_event,
 )
@@ -47,6 +41,9 @@ from executor_service.infrastructure.execution_worker.execution_state import (
 )
 from executor_service.infrastructure.execution_worker.session_recovery import (
     RuntimeSessionRecovery,
+)
+from executor_service.infrastructure.execution_worker.work_admission import (
+    WorkAdmissionProcessor,
 )
 from executor_service.infrastructure.runtime_drivers import (
     RuntimeDriverProvider,
@@ -80,16 +77,14 @@ class MultiLifecycleAuditor:
         self,
         session_factory: async_sessionmaker[AsyncSession],
         driver_provider: RuntimeDriverProvider,
-        dispatcher: ExecutionJobDispatcher,
-        cancellation: CancellationProcessor,
+        admission: WorkAdmissionProcessor,
         session_recovery: RuntimeSessionRecovery,
         *,
         queue_timeout_seconds: int,
     ) -> None:
         self._session_factory = session_factory
         self._driver_provider = driver_provider
-        self._dispatcher = dispatcher
-        self._cancellation = cancellation
+        self._admission = admission
         self._session_recovery = session_recovery
         self._queue_timeout = timedelta(seconds=queue_timeout_seconds)
 
@@ -307,7 +302,7 @@ class MultiLifecycleAuditor:
         maximum runtime gets the queue timeout as grace to finish that.
         """
         now = utc_now()
-        expired_ids: list[UUID] = []
+        expired_count = 0
         async with self._session_factory() as session, session.begin():
             expired = list(
                 await session.scalars(
@@ -353,13 +348,9 @@ class MultiLifecycleAuditor:
                 execution.operation_wait_expires_at = None
                 execution.updated_at = now
                 execution.version += 1
-                expired_ids.append(execution.id)
-        for execution_id in expired_ids:
-            self._dispatcher.dispatch(
-                execution_id,
-                self._cancellation.cancel(execution_id),
-                replace=True,
-            )
+                expired_count += 1
+        if expired_count:
+            await self._admission.dispatch_cancellations()
 
     async def _end_waiting_execution(
         self,
