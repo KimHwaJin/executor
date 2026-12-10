@@ -32,6 +32,9 @@ DESC = {
         "cancellation_reason": "취소 사유",
         "cancellation_lease_owner": "취소 처리 중인 Worker",
         "cancellation_lease_expires_at": "취소 lease 만료 시각",
+        "runtime_instance_id": "첫 Step을 실행한 커널 프로세스 식별자. 이후 Step은 이 프로세스에서만 실행(재시작 감지)",
+        "purge_retry_at": "purge가 저장소 오류로 건너뛴 시각. 다음 purge에서 뒤로 미룬다",
+        "records_purged_at": "기록만 purge한 시각(Step·이벤트·결과 삭제, Artifact 때문에 행 유지)",
         "runtime_target_id": "배정된 Target. FK 없음(삭제된 Target은 runtime_target_purges로 해석)",
         "runtime_session_id": "Jupyter 커널 세션 ID",
         "workspace_path": "Jupyter 작업공간 상대경로",
@@ -186,6 +189,7 @@ DESC = {
         "last_error": "마지막 발행 오류",
     },
     "runtime_targets": {
+        "probe_generation": "진행 중인 상태 점검의 세대. 점검 중 설정이 바뀌면 옛 결과를 버린다",
         "name": "Target 이름(유일)",
         "connection_config": "접속 설정 JSON(URL 등)",
         "connection_key": "물리 서버 식별 키. 같은 서버 중복 등록 방지",
@@ -244,6 +248,15 @@ DESC = {
         "last_started_at": "마지막 시작",
         "last_completed_at": "마지막 완료",
         "last_error": "마지막 오류",
+    },
+    "purged_stream_tenants": {
+        "tenant_id": "Execution이 모두 purge된 테넌트. 이벤트 Stream 보존 정리 대상으로 남긴다",
+    },
+    "runtime_user_ids": {
+        "id": "번호. Runtime OS UID = 100000 + id",
+        "tenant_id": "테넌트",
+        "user_id": "요청 사용자(X-User-Id)",
+        "created_at": "처음 번호를 받은 시각",
     },
     "command_receipts": {
         "scope": "명령 범위(Runtime Target, 정비, Artifact 생성 등)",
@@ -382,6 +395,18 @@ TABLES = {
         "운영",
         "주기 작업 단일 실행 표시(작업 종류당 1행)",
         "-",
+    ),
+    "purged_stream_tenants": (
+        "Stream 정리 테넌트",
+        "이벤트",
+        "Execution이 모두 purge된 테넌트(Stream 정리용)",
+        "없음",
+    ),
+    "runtime_user_ids": (
+        "Runtime 사용자 번호",
+        "Runtime",
+        "테넌트 사용자 1명의 Runtime OS UID 번호",
+        "없음(불변)",
     ),
     "command_receipts": (
         "명령 영수증",

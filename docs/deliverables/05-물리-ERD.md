@@ -105,7 +105,7 @@ Alembic 리비전 `0001`~`0017`. 기동 시 `DB_AUTO_MIGRATE=true`면 Pod가 직
 
 ## 7. 텍스트 ERD
 
-그림과 같은 내용을 글로 적은 것이다. 테이블 20개, 컬럼 351개, 외래 키 24개를 모두 담았다. Mermaid를 그려 주는 화면(GitHub 등)에서는 7.1과 7.2가 그림으로 보인다.
+그림과 같은 내용을 글로 적은 것이다. 테이블 22개, 컬럼 360개, 외래 키 24개를 모두 담았다. Mermaid를 그려 주는 화면(GitHub 등)에서는 7.1과 7.2가 그림으로 보인다.
 
 ### 7.1 관계 개요
 
@@ -132,6 +132,8 @@ erDiagram
     maintenance_runs
     maintenance_run_targets
     event_retention_lease
+    purged_stream_tenants
+    runtime_user_ids
     command_receipts
     execution_attempts |o--o{ execution_operations : execution_attempt_id
     executions ||--o{ execution_operations : execution_id
@@ -190,6 +192,7 @@ erDiagram
         TIMESTAMPTZ cancellation_lease_expires_at
         UUID runtime_target_id
         VARCHAR(255) runtime_session_id
+        VARCHAR(255) runtime_instance_id
         TEXT workspace_path
         TEXT notebook_path
         VARCHAR(16) notebook_projection_status "NN"
@@ -223,6 +226,8 @@ erDiagram
         TIMESTAMPTZ updated_at "NN"
         TIMESTAMPTZ started_at
         TIMESTAMPTZ finished_at
+        TIMESTAMPTZ purge_retry_at
+        TIMESTAMPTZ records_purged_at
     }
     execution_operations {
         UUID id PK "NN"
@@ -444,6 +449,7 @@ erDiagram
     }
     runtime_targets {
         UUID id PK "NN"
+        UUID probe_generation
         VARCHAR(255) name UK "NN"
         VARCHAR(32) runtime_type "NN"
         JSON connection_config "NN"
@@ -550,6 +556,15 @@ erDiagram
         TIMESTAMPTZ created_at "NN"
         TIMESTAMPTZ updated_at "NN"
     }
+    purged_stream_tenants {
+        VARCHAR(64) tenant_id PK "NN"
+    }
+    runtime_user_ids {
+        INTEGER id PK "NN"
+        VARCHAR(64) tenant_id UK "NN"
+        VARCHAR(255) user_id UK "NN"
+        TIMESTAMPTZ created_at "NN"
+    }
     command_receipts {
         UUID id PK "NN"
         VARCHAR(64) scope UK "NN"
@@ -654,39 +669,42 @@ erDiagram
 | 19 | `cancellation_lease_expires_at` | TIMESTAMPTZ | Y |  |  | 취소 lease 만료 시각 |
 | 20 | `runtime_target_id` | UUID | Y |  | `runtime_targets.id` (FK 없음) | 배정된 Target. FK 없음(삭제된 Target은 runtime_target_purges로 해석) |
 | 21 | `runtime_session_id` | VARCHAR(255) | Y |  |  | Jupyter 커널 세션 ID |
-| 22 | `workspace_path` | TEXT | Y |  |  | Jupyter 작업공간 상대경로 |
-| 23 | `notebook_path` | TEXT | Y |  |  | 실행 노트북 상대경로 |
-| 24 | `notebook_projection_status` | VARCHAR(16) | N |  |  | 노트북 반영 상태 |
-| 25 | `notebook_projection_attempt_count` | INTEGER | N |  |  | 노트북 반영 시도 횟수 |
-| 26 | `notebook_projection_error` | TEXT | Y |  |  | 노트북 반영 오류 |
-| 27 | `notebook_projected_at` | TIMESTAMPTZ | Y |  |  | 노트북 반영 시각 |
-| 28 | `error_message` | TEXT | Y |  |  | 마지막 오류 요약 |
-| 29 | `failure_type` | VARCHAR(32) | Y |  |  | 실패 원인 분류 |
-| 30 | `lease_owner` | VARCHAR(255) | Y |  |  | 실행 소유 Worker ID |
-| 31 | `lease_expires_at` | TIMESTAMPTZ | Y |  |  | 실행 lease 만료 시각 |
-| 32 | `heartbeat_at` | TIMESTAMPTZ | Y |  |  | 마지막 lease 갱신 |
-| 33 | `fencing_token` | BIGINT | N |  |  | 소유권 세대 번호. claim마다 +1 |
-| 34 | `retry_strategy` | VARCHAR(32) | N |  |  | 가능한 재시도 방식 |
-| 35 | `retry_from_sequence` | INTEGER | Y |  |  | FROM_FAILED_STEP 재시도 시작 Step |
-| 36 | `retained_runtime_session_until` | TIMESTAMPTZ | Y |  |  | 재시도용 실패 세션 보존 기한 |
-| 37 | `retry_count` | INTEGER | N |  |  | 재시도 횟수 |
-| 38 | `recovery_count` | INTEGER | N |  |  | Worker 장애 회수 횟수 |
-| 39 | `runtime_session_cleanup_status` | VARCHAR(32) | N |  |  | 커널 세션 정리 상태 |
-| 40 | `runtime_abort_status` | VARCHAR(32) | N |  |  | 시간 초과 등으로 중단한 결과 |
-| 41 | `finalization_requested` | BOOLEAN | N |  |  | MULTI finalize 요청 여부 |
-| 42 | `finalized_by` | VARCHAR(32) | Y |  |  | 종료 주체(AGENT, WAIT_TIMEOUT, MAX_RUNTIME) |
-| 43 | `active_operation_id` | UUID | Y |  |  | 지금 처리 중이거나 대기 중인 Operation |
-| 44 | `operation_wait_expires_at` | TIMESTAMPTZ | Y |  |  | MULTI 다음 Operation 대기 기한 |
-| 45 | `execution_expires_at` | TIMESTAMPTZ | Y |  |  | 최대 수명 기한(첫 시작 + 7일) |
-| 46 | `version` | INTEGER | N |  |  | 낙관적 동시성 버전 |
-| 47 | `created_by_client` | VARCHAR(64) | Y |  |  | 행을 만든 호출 클라이언트 |
-| 48 | `created_by` | VARCHAR(255) | Y |  |  | 행을 만든 사용자 |
-| 49 | `updated_by_client` | VARCHAR(64) | Y |  |  | 마지막으로 고친 호출 클라이언트 |
-| 50 | `updated_by` | VARCHAR(255) | Y |  |  | 마지막으로 고친 사용자 |
-| 51 | `created_at` | TIMESTAMPTZ | N |  |  | 생성 시각 |
-| 52 | `updated_at` | TIMESTAMPTZ | N |  |  | 마지막 변경 시각 |
-| 53 | `started_at` | TIMESTAMPTZ | Y |  |  | 첫 시작 |
-| 54 | `finished_at` | TIMESTAMPTZ | Y |  |  | 종료 |
+| 22 | `runtime_instance_id` | VARCHAR(255) | Y |  |  | 첫 Step을 실행한 커널 프로세스 식별자. 이후 Step은 이 프로세스에서만 실행(재시작 감지) |
+| 23 | `workspace_path` | TEXT | Y |  |  | Jupyter 작업공간 상대경로 |
+| 24 | `notebook_path` | TEXT | Y |  |  | 실행 노트북 상대경로 |
+| 25 | `notebook_projection_status` | VARCHAR(16) | N |  |  | 노트북 반영 상태 |
+| 26 | `notebook_projection_attempt_count` | INTEGER | N |  |  | 노트북 반영 시도 횟수 |
+| 27 | `notebook_projection_error` | TEXT | Y |  |  | 노트북 반영 오류 |
+| 28 | `notebook_projected_at` | TIMESTAMPTZ | Y |  |  | 노트북 반영 시각 |
+| 29 | `error_message` | TEXT | Y |  |  | 마지막 오류 요약 |
+| 30 | `failure_type` | VARCHAR(32) | Y |  |  | 실패 원인 분류 |
+| 31 | `lease_owner` | VARCHAR(255) | Y |  |  | 실행 소유 Worker ID |
+| 32 | `lease_expires_at` | TIMESTAMPTZ | Y |  |  | 실행 lease 만료 시각 |
+| 33 | `heartbeat_at` | TIMESTAMPTZ | Y |  |  | 마지막 lease 갱신 |
+| 34 | `fencing_token` | BIGINT | N |  |  | 소유권 세대 번호. claim마다 +1 |
+| 35 | `retry_strategy` | VARCHAR(32) | N |  |  | 가능한 재시도 방식 |
+| 36 | `retry_from_sequence` | INTEGER | Y |  |  | FROM_FAILED_STEP 재시도 시작 Step |
+| 37 | `retained_runtime_session_until` | TIMESTAMPTZ | Y |  |  | 재시도용 실패 세션 보존 기한 |
+| 38 | `retry_count` | INTEGER | N |  |  | 재시도 횟수 |
+| 39 | `recovery_count` | INTEGER | N |  |  | Worker 장애 회수 횟수 |
+| 40 | `runtime_session_cleanup_status` | VARCHAR(32) | N |  |  | 커널 세션 정리 상태 |
+| 41 | `runtime_abort_status` | VARCHAR(32) | N |  |  | 시간 초과 등으로 중단한 결과 |
+| 42 | `finalization_requested` | BOOLEAN | N |  |  | MULTI finalize 요청 여부 |
+| 43 | `finalized_by` | VARCHAR(32) | Y |  |  | 종료 주체(AGENT, WAIT_TIMEOUT, MAX_RUNTIME) |
+| 44 | `active_operation_id` | UUID | Y |  |  | 지금 처리 중이거나 대기 중인 Operation |
+| 45 | `operation_wait_expires_at` | TIMESTAMPTZ | Y |  |  | MULTI 다음 Operation 대기 기한 |
+| 46 | `execution_expires_at` | TIMESTAMPTZ | Y |  |  | 최대 수명 기한(첫 시작 + 7일) |
+| 47 | `version` | INTEGER | N |  |  | 낙관적 동시성 버전 |
+| 48 | `created_by_client` | VARCHAR(64) | Y |  |  | 행을 만든 호출 클라이언트 |
+| 49 | `created_by` | VARCHAR(255) | Y |  |  | 행을 만든 사용자 |
+| 50 | `updated_by_client` | VARCHAR(64) | Y |  |  | 마지막으로 고친 호출 클라이언트 |
+| 51 | `updated_by` | VARCHAR(255) | Y |  |  | 마지막으로 고친 사용자 |
+| 52 | `created_at` | TIMESTAMPTZ | N |  |  | 생성 시각 |
+| 53 | `updated_at` | TIMESTAMPTZ | N |  |  | 마지막 변경 시각 |
+| 54 | `started_at` | TIMESTAMPTZ | Y |  |  | 첫 시작 |
+| 55 | `finished_at` | TIMESTAMPTZ | Y |  |  | 종료 |
+| 56 | `purge_retry_at` | TIMESTAMPTZ | Y |  |  | purge가 저장소 오류로 건너뛴 시각. 다음 purge에서 뒤로 미룬다 |
+| 57 | `records_purged_at` | TIMESTAMPTZ | Y |  |  | 기록만 purge한 시각(Step·이벤트·결과 삭제, Artifact 때문에 행 유지) |
 
 #### 7.4.2 execution_operations (오퍼레이션)
 
@@ -973,40 +991,41 @@ Runtime 영역. 등록된 Jupyter 서버.
 | No | 컬럼 | 타입 | NULL | 키 | 참조 | 설명 |
 |---|---|---|---|---|---|---|
 | 1 | `id` | UUID | N | PK |  | 식별자 |
-| 2 | `name` | VARCHAR(255) | N | UK |  | Target 이름(유일) |
-| 3 | `runtime_type` | VARCHAR(32) | N |  |  | Runtime 종류(JUPYTER) |
-| 4 | `connection_config` | JSON | N |  |  | 접속 설정 JSON(URL 등) |
-| 5 | `connection_key` | VARCHAR(2048) | N | UK |  | 물리 서버 식별 키. 같은 서버 중복 등록 방지 |
-| 6 | `credential_ref` | VARCHAR(255) | N |  |  | 자격증명 참조 |
-| 7 | `credential_ciphertext` | TEXT | Y |  |  | Fernet 암호화 토큰 |
-| 8 | `pool` | VARCHAR(32) | N |  |  | INTERACTIVE / BATCH |
-| 9 | `status` | VARCHAR(32) | N |  |  | ACTIVE / DRAINING / OFFLINE |
-| 10 | `max_concurrent_executions` | INTEGER | N |  |  | 동시 실행 슬롯 |
-| 11 | `supported_profiles` | JSON | N |  |  | 지원 커널 프로필 |
-| 12 | `enabled` | BOOLEAN | N |  |  | false면 배정·probe 제외 |
-| 13 | `last_health_check_at` | TIMESTAMPTZ | Y |  |  | 마지막 health 확인 |
-| 14 | `last_health_error` | VARCHAR(500) | Y |  |  | health 오류 |
-| 15 | `active_session_count` | INTEGER | Y |  |  | Jupyter가 보고한 세션 수 |
-| 16 | `session_count_observed_at` | TIMESTAMPTZ | Y |  |  | 세션 수 관측 시각 |
-| 17 | `resource_observed_at` | TIMESTAMPTZ | Y |  |  | 자원 관측 시각 |
-| 18 | `resource_last_check_at` | TIMESTAMPTZ | Y |  |  | 자원 확인 시도 시각 |
-| 19 | `resource_last_error` | VARCHAR(500) | Y |  |  | 자원 관측 오류 |
-| 20 | `resource_source` | VARCHAR(64) | Y |  |  | 관측 출처(cgroup 등) |
-| 21 | `resource_estimated` | BOOLEAN | Y |  |  | 추정치 여부 |
-| 22 | `resource_process_count` | INTEGER | Y |  |  | 커널 프로세스 수 |
-| 23 | `cpu_used_cores` | FLOAT | Y |  |  | CPU 사용 코어 |
-| 24 | `cpu_capacity_cores` | FLOAT | Y |  |  | CPU 용량 |
-| 25 | `cpu_utilization` | FLOAT | Y |  |  | CPU 사용률(0~1) |
-| 26 | `memory_used_bytes` | BIGINT | Y |  |  | 메모리 사용 |
-| 27 | `memory_capacity_bytes` | BIGINT | Y |  |  | 메모리 용량 |
-| 28 | `memory_utilization` | FLOAT | Y |  |  | 메모리 사용률 |
-| 29 | `resource_errors` | JSON | N |  |  | 항목별 관측 오류 |
-| 30 | `created_by_client` | VARCHAR(64) | Y |  |  | 행을 만든 호출 클라이언트 |
-| 31 | `created_by` | VARCHAR(255) | Y |  |  | 행을 만든 사용자 |
-| 32 | `updated_by_client` | VARCHAR(64) | Y |  |  | 마지막으로 고친 호출 클라이언트 |
-| 33 | `updated_by` | VARCHAR(255) | Y |  |  | 마지막으로 고친 사용자 |
-| 34 | `created_at` | TIMESTAMPTZ | N |  |  | 생성 시각 |
-| 35 | `updated_at` | TIMESTAMPTZ | N |  |  | 마지막 변경 시각 |
+| 2 | `probe_generation` | UUID | Y |  |  | 진행 중인 상태 점검의 세대. 점검 중 설정이 바뀌면 옛 결과를 버린다 |
+| 3 | `name` | VARCHAR(255) | N | UK |  | Target 이름(유일) |
+| 4 | `runtime_type` | VARCHAR(32) | N |  |  | Runtime 종류(JUPYTER) |
+| 5 | `connection_config` | JSON | N |  |  | 접속 설정 JSON(URL 등) |
+| 6 | `connection_key` | VARCHAR(2048) | N | UK |  | 물리 서버 식별 키. 같은 서버 중복 등록 방지 |
+| 7 | `credential_ref` | VARCHAR(255) | N |  |  | 자격증명 참조 |
+| 8 | `credential_ciphertext` | TEXT | Y |  |  | Fernet 암호화 토큰 |
+| 9 | `pool` | VARCHAR(32) | N |  |  | INTERACTIVE / BATCH |
+| 10 | `status` | VARCHAR(32) | N |  |  | ACTIVE / DRAINING / OFFLINE |
+| 11 | `max_concurrent_executions` | INTEGER | N |  |  | 동시 실행 슬롯 |
+| 12 | `supported_profiles` | JSON | N |  |  | 지원 커널 프로필 |
+| 13 | `enabled` | BOOLEAN | N |  |  | false면 배정·probe 제외 |
+| 14 | `last_health_check_at` | TIMESTAMPTZ | Y |  |  | 마지막 health 확인 |
+| 15 | `last_health_error` | VARCHAR(500) | Y |  |  | health 오류 |
+| 16 | `active_session_count` | INTEGER | Y |  |  | Jupyter가 보고한 세션 수 |
+| 17 | `session_count_observed_at` | TIMESTAMPTZ | Y |  |  | 세션 수 관측 시각 |
+| 18 | `resource_observed_at` | TIMESTAMPTZ | Y |  |  | 자원 관측 시각 |
+| 19 | `resource_last_check_at` | TIMESTAMPTZ | Y |  |  | 자원 확인 시도 시각 |
+| 20 | `resource_last_error` | VARCHAR(500) | Y |  |  | 자원 관측 오류 |
+| 21 | `resource_source` | VARCHAR(64) | Y |  |  | 관측 출처(cgroup 등) |
+| 22 | `resource_estimated` | BOOLEAN | Y |  |  | 추정치 여부 |
+| 23 | `resource_process_count` | INTEGER | Y |  |  | 커널 프로세스 수 |
+| 24 | `cpu_used_cores` | FLOAT | Y |  |  | CPU 사용 코어 |
+| 25 | `cpu_capacity_cores` | FLOAT | Y |  |  | CPU 용량 |
+| 26 | `cpu_utilization` | FLOAT | Y |  |  | CPU 사용률(0~1) |
+| 27 | `memory_used_bytes` | BIGINT | Y |  |  | 메모리 사용 |
+| 28 | `memory_capacity_bytes` | BIGINT | Y |  |  | 메모리 용량 |
+| 29 | `memory_utilization` | FLOAT | Y |  |  | 메모리 사용률 |
+| 30 | `resource_errors` | JSON | N |  |  | 항목별 관측 오류 |
+| 31 | `created_by_client` | VARCHAR(64) | Y |  |  | 행을 만든 호출 클라이언트 |
+| 32 | `created_by` | VARCHAR(255) | Y |  |  | 행을 만든 사용자 |
+| 33 | `updated_by_client` | VARCHAR(64) | Y |  |  | 마지막으로 고친 호출 클라이언트 |
+| 34 | `updated_by` | VARCHAR(255) | Y |  |  | 마지막으로 고친 사용자 |
+| 35 | `created_at` | TIMESTAMPTZ | N |  |  | 생성 시각 |
+| 36 | `updated_at` | TIMESTAMPTZ | N |  |  | 마지막 변경 시각 |
 
 #### 7.4.15 runtime_target_purges (삭제된 Target)
 
@@ -1104,7 +1123,26 @@ Runtime 영역. 삭제된 Target의 흔적.
 | 7 | `created_at` | TIMESTAMPTZ | N |  |  | 생성 시각 |
 | 8 | `updated_at` | TIMESTAMPTZ | N |  |  | 마지막 변경 시각 |
 
-#### 7.4.20 command_receipts (명령 영수증)
+#### 7.4.20 purged_stream_tenants (Stream 정리 테넌트)
+
+이벤트 영역. Execution이 모두 purge된 테넌트(Stream 정리용).
+
+| No | 컬럼 | 타입 | NULL | 키 | 참조 | 설명 |
+|---|---|---|---|---|---|---|
+| 1 | `tenant_id` | VARCHAR(64) | N | PK |  | Execution이 모두 purge된 테넌트. 이벤트 Stream 보존 정리 대상으로 남긴다 |
+
+#### 7.4.21 runtime_user_ids (Runtime 사용자 번호)
+
+Runtime 영역. 테넌트 사용자 1명의 Runtime OS UID 번호.
+
+| No | 컬럼 | 타입 | NULL | 키 | 참조 | 설명 |
+|---|---|---|---|---|---|---|
+| 1 | `id` | INTEGER | N | PK |  | 번호. Runtime OS UID = 100000 + id |
+| 2 | `tenant_id` | VARCHAR(64) | N | UK |  | 테넌트 |
+| 3 | `user_id` | VARCHAR(255) | N | UK |  | 요청 사용자(X-User-Id) |
+| 4 | `created_at` | TIMESTAMPTZ | N |  |  | 생성 시각 |
+
+#### 7.4.22 command_receipts (명령 영수증)
 
 멱등 영역. 관리 명령·Artifact 생성의 멱등 응답.
 

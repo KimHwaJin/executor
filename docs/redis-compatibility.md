@@ -74,6 +74,9 @@ returns, and `/workerz` reports `redis_reachable`. While Redis is down or denies
 retention pass still cleans PostgreSQL, logs a warning, and trims on a later pass.
 
 Allow `AUTH`/`SELECT` as applicable, `PING`, `XADD`, and `XTRIM` on Executor's event Streams.
+The admin event Stream inspection API (`/api/v1/event-streams/**`) also reads with `EXISTS`,
+`XINFO`, `XREVRANGE`, `XRANGE` and `XPENDING`; without them only that API fails, with
+`503 REDIS_UNAVAILABLE`, and publication and retention keep working.
 Use `maxmemory-policy noeviction` or a `volatile-*` policy: the event Streams have no TTL, and an
 `allkeys-*` policy can evict a whole Stream under memory pressure.
 

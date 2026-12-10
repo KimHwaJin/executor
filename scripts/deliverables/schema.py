@@ -44,6 +44,7 @@ ERD_COLUMNS = [
         "runtime_target_purges",
         "command_receipts",
         "event_retention_lease",
+        "runtime_user_ids",
     ],
     [
         "maintenance_runs",
@@ -52,6 +53,7 @@ ERD_COLUMNS = [
         "execution_retries",
         "execution_handovers",
         "execution_event_sequences",
+        "purged_stream_tenants",
     ],
     ["executions"],
     ["execution_operations", "execution_attempts", "execution_diagnostics"],
