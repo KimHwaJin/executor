@@ -59,7 +59,8 @@ uv run python scripts/backend_compatibility_check.py --report /tmp/backend-check
    이력 삭제까지 검증한다.
 6. 성공/실패와 무관하게 **이번 실행에서 만든 스키마·Redis 키·로컬 임시 파일만 정리**한다.
 
-서비스의 Redis 명령 범위는 PING, XADD, XTRIM이다. 점검 도구는 버전 기록을 위해 INFO,
+서비스의 Redis 명령 범위는 PING, XADD, XTRIM이고, 관리자 Stream 조회 API를 쓰면 읽기 전용
+EXISTS, XINFO, XREVRANGE, XRANGE, XPENDING이 더해진다. 점검 도구는 버전 기록을 위해 INFO,
 결과 확인을 위해 XRANGE, 테스트 키 확인을 위해 EXISTS, 외부 소비자 흉내를 위해
 XGROUP CREATE, XREADGROUP, XACK, XPENDING을, 진단 데이터 정리를 위해 DEL 권한을 추가로 쓴다.
 이벤트는 서비스와 같은 테넌트별 Stream(`<prefix>:events.smoke`)으로 발행·소비한다.

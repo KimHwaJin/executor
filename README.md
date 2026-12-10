@@ -78,7 +78,8 @@ for permissions, optional JSON output and limitations.
 
 Executor supports Redis server **8.0 and newer** (verified on 8.0 through 8.10), using
 `redis-py` 7.4.x (`uv.lock` pins the tested client). Redis needs only `XADD`, `XTRIM`, and `PING`
-on the event Streams; no scripting is used. Executor starts and stays ready without Redis: events
+on the event Streams, plus read-only `EXISTS`, `XINFO`, `XREVRANGE`, `XRANGE`, and `XPENDING` for the
+admin event Stream inspection API; no scripting is used. Executor starts and stays ready without Redis: events
 wait in the Outbox, the retention pass skips Redis trimming while it fails, and `/workerz` reports
 `redis_reachable`. Local Docker Compose defaults to the exact **`redis:8.6.8`** image and the
 dedicated `executor-redis-8` volume. The integration quality gate also expects 8.6.8 by default;

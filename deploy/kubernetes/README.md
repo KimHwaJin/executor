@@ -28,8 +28,8 @@ PostgreSQL, Redis, and the registered Jupyter fleet.
 
 Redis server 8.0 or newer is required by this branch. Build the image with its
 `uv.lock` (redis-py 7.4.x); changing only the Redis URL does not update code
-inside an older image. Permit `PING`, `XADD`, and `XTRIM` on the event Streams, as
-listed in [Redis compatibility](../../docs/redis-compatibility.md). Pods start and
+inside an older image. Permit `PING`, `XADD`, and `XTRIM` on the event Streams (and the read-only
+commands of the admin inspection API), as listed in [Redis compatibility](../../docs/redis-compatibility.md). Pods start and
 stay ready while Redis is down; events wait in the Outbox and publish once Redis returns.
 The retention pass logs a warning and skips Redis trimming while Redis is down or denies
 `XTRIM`. No Redis data reset is required.
