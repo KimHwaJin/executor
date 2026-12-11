@@ -14,6 +14,7 @@
 | `generate_api_keys.py` | 새 API Key와 `AUTH_CLIENTS`에 넣을 SHA-256 해시 출력 |
 | `backend_compatibility_check.py` | 배포 대상 PostgreSQL/Redis 호환성 점검 (`backend_compatibility_flow.py` 사용) |
 | `fsync_probe.py` | Executor Pod 안에서 공유 결과 저장소의 fsync 시간 측정 |
+| `process_cpu_probe.py` | `ps`가 없는 Pod(Executor, Jupyter) 안에서 프로세스별 CPU 사용률과 CPU limit throttling 측정 |
 | `uid_isolation_probe.py` | 볼륨이 사용자 UID별로 파일을 격리하는지 확인 |
 | `isolation_test_1_victim.py`, `isolation_test_2_attacker.py` | 사용자 간 파일 격리 수동 점검. 1번 실행 후 다른 사용자로 2번 실행 |
 | `quality_gate.py` | ruff, ty, pytest 품질 게이트 실행 ([Quality Gates](../docs/quality-gates.md)) |
