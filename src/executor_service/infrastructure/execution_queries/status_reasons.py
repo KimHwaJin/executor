@@ -6,7 +6,7 @@ that a Runtime Target could take but no Worker has started reports
 WAITING_FOR_WORKER with its place in the queue.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 from uuid import UUID
 
@@ -94,19 +94,35 @@ class StatusReasonResolver:
         self._selector = RuntimeTargetSelector(settings)
 
     async def resolve(
-        self, session: AsyncSession, rows: Sequence[ExecutionORM]
+        self,
+        session: AsyncSession,
+        rows: Sequence[ExecutionORM],
+        *,
+        handovers: Mapping[UUID, ExecutionHandoverORM] | None = None,
     ) -> dict[UUID, StatusReason | None]:
+        """Why each row is in its status.
+
+        ``handovers`` holds, by Execution, the handover rows a caller
+        already read together with ``rows``; an Execution it leaves out
+        has none. Without it they are read here.
+        """
         waits = await self._waits(
             session,
             [row for row in rows if row.status == ExecutionStatus.QUEUED],
         )
-        handovers = await self._handovers(
-            session,
-            [row.id for row in rows if row.status == ExecutionStatus.RUNNING],
-        )
+        running = [
+            row.id for row in rows if row.status == ExecutionStatus.RUNNING
+        ]
+        if handovers is None:
+            handovers = await self._handovers(session, running)
+        handed_over = {
+            execution_id: _handover_reason(handovers[execution_id])
+            for execution_id in running
+            if execution_id in handovers
+        }
         return {
             row.id: waits.get(row.id)
-            or handovers.get(row.id)
+            or handed_over.get(row.id)
             or _stored_reason(row)
             for row in rows
         }
@@ -219,24 +235,28 @@ class StatusReasonResolver:
     @staticmethod
     async def _handovers(
         session: AsyncSession, execution_ids: list[UUID]
-    ) -> dict[UUID, StatusReason]:
+    ) -> dict[UUID, ExecutionHandoverORM]:
         if not execution_ids:
             return {}
         return {
-            handover.execution_id: StatusReason(
-                StatusReasonCode.WORKER_HANDOVER,
-                _MESSAGES[StatusReasonCode.WORKER_HANDOVER],
-                {
-                    "handover_reason": handover.reason.value,
-                    "paused_since": handover.paused_since,
-                },
-            )
+            handover.execution_id: handover
             for handover in await session.scalars(
                 select(ExecutionHandoverORM).where(
                     ExecutionHandoverORM.execution_id.in_(execution_ids)
                 )
             )
         }
+
+
+def _handover_reason(handover: ExecutionHandoverORM) -> StatusReason:
+    return StatusReason(
+        StatusReasonCode.WORKER_HANDOVER,
+        _MESSAGES[StatusReasonCode.WORKER_HANDOVER],
+        {
+            "handover_reason": handover.reason.value,
+            "paused_since": handover.paused_since,
+        },
+    )
 
 
 def _unavailable(target: RuntimeTargetORM | None) -> str | None:

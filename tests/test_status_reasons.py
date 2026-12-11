@@ -2,7 +2,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import update
+from sqlalchemy import event, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from executor_service.application.commands import (
@@ -231,6 +231,62 @@ async def test_running_has_a_reason_only_while_handed_over(
         "handover_reason": "EXECUTOR_UNRESPONSIVE",
         "paused_since": paused_since,
     }
+
+
+async def test_running_status_request_is_one_statement(
+    execution_service: ExecutionService, engine: AsyncEngine
+) -> None:
+    # Callers poll this while a run works; each extra statement is a
+    # database round trip on every poll.
+    execution = await execution_service.submit(_command("one-statement"))
+    await _set(engine, execution.id, status=ExecutionStatus.RUNNING)
+    queries = _queries(engine)
+    statements: list[str] = []
+
+    def record(_conn: Any, _cursor: Any, statement: str, *_rest: Any) -> None:
+        statements.append(statement)
+
+    event.listen(engine.sync_engine, "before_cursor_execute", record)
+    try:
+        assert (await queries.execution(execution.id)).reason is None
+        assert len(statements) == 1, statements
+
+        async with (
+            create_session_factory(engine)() as session,
+            session.begin(),
+        ):
+            session.add(
+                ExecutionHandoverORM(
+                    execution_id=execution.id,
+                    reason=HandoverReason.EXECUTOR_UNRESPONSIVE,
+                    paused_since=utc_now(),
+                )
+            )
+        statements.clear()
+        reason = (await queries.execution(execution.id)).reason
+        assert reason and reason.code == StatusReasonCode.WORKER_HANDOVER
+        assert len(statements) == 1, statements
+    finally:
+        event.remove(engine.sync_engine, "before_cursor_execute", record)
+
+
+async def test_handover_row_explains_only_a_running_execution(
+    execution_service: ExecutionService, engine: AsyncEngine
+) -> None:
+    execution = await execution_service.submit(_command("left-over"))
+    await _set(engine, execution.id, status=ExecutionStatus.SUCCEEDED)
+    async with create_session_factory(engine)() as session, session.begin():
+        session.add(
+            ExecutionHandoverORM(
+                execution_id=execution.id,
+                reason=HandoverReason.EXECUTOR_UNRESPONSIVE,
+                paused_since=utc_now(),
+            )
+        )
+
+    reason = (await _queries(engine).execution(execution.id)).reason
+
+    assert reason and reason.code == StatusReasonCode.COMPLETED
 
 
 @pytest.mark.parametrize(
