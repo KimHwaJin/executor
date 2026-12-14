@@ -162,7 +162,7 @@ class ExecutionWorker:
             self._session_recovery,
         )
         self._wake = asyncio.Event()
-        self._dispatcher = ExecutionJobDispatcher(on_retry=self.wake)
+        self._dispatcher = ExecutionJobDispatcher(on_slot_free=self.wake)
         self._work_admission = WorkAdmissionProcessor(
             session_factory,
             self._dispatcher,

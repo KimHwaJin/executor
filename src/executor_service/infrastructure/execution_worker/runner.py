@@ -104,7 +104,8 @@ class ExecutionRunner:
             steps,
         )
 
-    async def run(self, execution_id: UUID) -> None:
+    async def run(self, execution_id: UUID) -> bool:
+        """Return False on a missed claim so admission can wait for a poll."""
         async with self._session_factory() as session:
             row = (
                 await session.execute(
@@ -120,19 +121,20 @@ class ExecutionRunner:
                 )
             ).first()
         if row is None:
-            return
+            return False
         handover: StepHandover | None = None
         if row.status == ExecutionStatus.RUNNING and row.handover:
             taken_over = await self._claimer.claim_handover(execution_id)
             if taken_over is None:
-                return
+                return False
             execution, target, lease, handover = taken_over
         else:
             claimed = await self._claimer.claim(execution_id)
             if claimed is None:
-                return
+                return False
             execution, target, lease = claimed
         if execution.operation_mode == OperationMode.MULTI:
             await self._multi.run(execution, target, lease, handover)
         else:
             await self._single.run(execution, target, lease, handover)
+        return True

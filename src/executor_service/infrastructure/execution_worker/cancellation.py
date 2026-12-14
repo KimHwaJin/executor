@@ -78,10 +78,10 @@ class CancellationProcessor:
         self._driver_provider = driver_provider
         self._diagnostics = DiagnosticRecorder(session_factory)
 
-    async def cancel(self, execution_id: UUID) -> None:
+    async def cancel(self, execution_id: UUID) -> bool:
         work = await self._claimer.claim_cancellation(execution_id)
         if work is None:
-            return
+            return False
         heartbeat = asyncio.create_task(
             self._lease_heartbeat.run_cancellation(work.lease),
             name=f"cancellation-heartbeat-{execution_id}",
@@ -89,6 +89,7 @@ class CancellationProcessor:
         try:
             cleanup_status = await self._stop_cancelled_runtime(work)
             await self.finalize(work.lease, cleanup_status)
+            return True
         except ExecutionLeaseLostError:
             logger.info(
                 "Cancellation Worker lost ownership; discarding its result"
@@ -105,6 +106,7 @@ class CancellationProcessor:
         finally:
             heartbeat.cancel()
             await asyncio.gather(heartbeat, return_exceptions=True)
+        return False
 
     async def _stop_cancelled_runtime(
         self, work: CancellationWork

@@ -96,11 +96,70 @@ async def test_reconcile_takes_only_free_slots_and_rotates(
     assert await processor.reconcile() == 3
     assert seen == [cancelling.id, executions[2].id, executions[3].id]
     seen.clear()
-    assert await processor.reconcile() == 2
-    assert seen == [cancelling.id, executions[4].id]
+    # Use the last slot before returning, without preferring the head.
+    assert await processor.reconcile() == 3
+    assert seen == [cancelling.id, executions[4].id, executions[0].id]
     seen.clear()
-    assert await processor.reconcile() == 3  # Wraps for another fair pass.
-    assert seen[1:] == [executions[0].id, executions[1].id]
+    assert await processor.reconcile() == 3
+    assert seen[1:] == [executions[1].id, executions[2].id]
+
+
+async def test_cursor_exact_end_wraps_without_a_poll_or_duplicate(
+    execution_service: ExecutionService, engine: AsyncEngine, tmp_path: Path
+) -> None:
+    first = await execution_service.submit(_command("first"))
+    second = await execution_service.submit(_command("second"))
+    worker = _worker(engine, tmp_path)
+    admission = worker._work_admission
+    async with create_session_factory(engine)() as session, session.begin():
+        session.add(_target(max_concurrent_executions=4))
+        await session.flush()
+        assert await admission._next_runs(session, 2) == [first.id, second.id]
+        # Both remain eligible. Start at the head in the very next pass.
+        assert await admission._next_runs(session, 1) == [first.id]
+        # Even a page larger than the entire queue must visit each ID once.
+        assert await admission._next_runs(session, 4) == [second.id, first.id]
+        assert await admission._next_runs(session, 4) == [first.id, second.id]
+
+
+async def test_returned_slot_starts_next_run_without_poll_or_submit(
+    execution_service: ExecutionService,
+    engine: AsyncEngine,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "executor_service.infrastructure.execution_worker.worker"
+        ".RECONCILE_INTERVAL_SECONDS",
+        3600,
+    )
+    factory = create_session_factory(engine)
+    async with factory() as session, session.begin():
+        session.add(_target(max_concurrent_executions=2))
+    first = await execution_service.submit(_command("one"))
+    second = await execution_service.submit(_command("two"))
+    worker = _worker(engine, tmp_path, max_active=1)
+    started = asyncio.Queue[UUID]()
+    release = asyncio.Event()
+
+    async def run(execution_id: UUID) -> bool:
+        assert await worker._claimer.claim(execution_id) is not None
+        started.put_nowait(execution_id)
+        await release.wait()
+        return True
+
+    monkeypatch.setattr(worker._runner, "run", run)
+    loop = asyncio.create_task(worker._reconcile_loop())
+    try:
+        assert await asyncio.wait_for(started.get(), 2) == first.id
+        assert worker.active_job_count == 1
+        release.set()
+        assert await asyncio.wait_for(started.get(), 2) == second.id
+    finally:
+        release.set()
+        loop.cancel()
+        await asyncio.gather(loop, return_exceptions=True)
+        await worker._dispatcher.wait_idle()
 
 
 async def test_full_worker_dispatches_only_cancellations(
@@ -364,8 +423,14 @@ async def test_two_workers_create_only_one_execution_attempt(
     assert attempts == 1
 
 
-def _worker(engine: AsyncEngine, tmp_path: Path) -> ExecutionWorker:
-    settings = Settings(runtime_enabled=False, storage_root=tmp_path)
+def _worker(
+    engine: AsyncEngine, tmp_path: Path, *, max_active: int = 20
+) -> ExecutionWorker:
+    settings = Settings(
+        runtime_enabled=False,
+        storage_root=tmp_path,
+        execution_worker_max_active=max_active,
+    )
     session_factory = create_session_factory(engine)
     worker = ExecutionWorker(
         session_factory=session_factory,

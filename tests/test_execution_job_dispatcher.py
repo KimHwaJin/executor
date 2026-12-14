@@ -57,16 +57,20 @@ async def test_run_turned_away_by_an_ending_job_asks_for_a_retry() -> None:
         nonlocal retries
         retries += 1
 
-    dispatcher = ExecutionJobDispatcher(on_retry=retry)
+    dispatcher = ExecutionJobDispatcher(on_slot_free=retry)
     dispatcher.set_accepting(True)
     execution_id = uuid4()
     ending = asyncio.Event()
 
+    async def missed() -> bool:
+        await ending.wait()
+        return False
+
     async def next_run() -> None:
         return None
 
-    dispatcher.dispatch(execution_id, ending.wait())
-    dispatcher.dispatch(uuid4(), next_run())
+    # A second submission during an unsuccessful claim still needs a retry.
+    dispatcher.dispatch(execution_id, missed())
     await asyncio.sleep(0)
     dispatcher.dispatch(execution_id, next_run())
     assert retries == 0
@@ -75,3 +79,42 @@ async def test_run_turned_away_by_an_ending_job_asks_for_a_retry() -> None:
     await dispatcher.wait_idle()
 
     assert retries == 1
+
+
+async def test_releases_one_slot_without_waiting_for_idle() -> None:
+    counts = asyncio.Queue[int]()
+    dispatcher = ExecutionJobDispatcher(
+        on_slot_free=lambda: counts.put_nowait(dispatcher.active_job_count)
+    )
+    dispatcher.set_accepting(True)
+    ending = asyncio.Event()
+
+    async def finish() -> bool:
+        return True
+
+    dispatcher.dispatch(uuid4(), ending.wait())
+    dispatcher.dispatch(uuid4(), finish())
+    try:
+        assert await asyncio.wait_for(counts.get(), 1) == 1
+    finally:
+        dispatcher.set_accepting(False)
+        ending.set()
+        await dispatcher.wait_idle()
+    assert counts.empty()
+
+
+@pytest.mark.parametrize("replace", [False, True])
+async def test_unclaimed_work_does_not_self_poll(replace: bool) -> None:
+    wake = asyncio.Event()
+    dispatcher = ExecutionJobDispatcher(on_slot_free=wake.set)
+    dispatcher.set_accepting(True)
+    execution_id = uuid4()
+
+    async def missed() -> bool:
+        return False
+
+    if replace:
+        dispatcher.dispatch(execution_id, asyncio.Event().wait())
+    dispatcher.dispatch(execution_id, missed(), replace=replace)
+    await dispatcher.wait_idle()
+    assert not wake.is_set()

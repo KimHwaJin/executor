@@ -191,12 +191,20 @@ class WorkAdmissionProcessor:
             .order_by(ExecutionORM.created_at, ExecutionORM.id)
             .limit(limit)
         )
-        if self._run_cursor is not None:
-            query = query.where(
-                tuple_(ExecutionORM.created_at, ExecutionORM.id)
-                > self._run_cursor
-            )
-        rows = list(await session.execute(query))
+        cursor = self._run_cursor
+        if cursor is None:
+            rows = list(await session.execute(query))
+        else:
+            # Finish this rotation in the same pass, even when the previous
+            # page ended exactly at the last row. The ranges never overlap.
+            key = tuple_(ExecutionORM.created_at, ExecutionORM.id)
+            rows = list(await session.execute(query.where(key > cursor)))
+            if len(rows) < limit:
+                rows.extend(
+                    await session.execute(
+                        query.where(key <= cursor).limit(limit - len(rows))
+                    )
+                )
         self._run_cursor = (
             (rows[-1].created_at, rows[-1].id) if len(rows) == limit else None
         )
