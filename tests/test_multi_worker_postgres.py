@@ -2858,3 +2858,84 @@ async def test_bounded_pool_times_out_instead_of_opening_unlimited_connections(
                     pass
     finally:
         await bounded_engine.dispose()
+
+
+async def test_event_sequence_and_outbox_are_atomic_under_contention(
+    postgres_engine: AsyncEngine, tmp_path: Path
+) -> None:
+    from sqlalchemy.exc import IntegrityError
+
+    from executor_service.infrastructure.execution_worker.event_writer import (
+        persist_execution_event,
+    )
+    from tests.test_events import _started_payload, _submit_command
+
+    execution = await _service(postgres_engine, tmp_path).submit(
+        _submit_command()
+    )
+    factory = create_session_factory(postgres_engine)
+    payload = _started_payload()
+    with pytest.raises(IntegrityError, match="test_reject"):
+        async with factory() as session, session.begin():
+            await session.execute(
+                text(
+                    "ALTER TABLE outbox_events ADD CONSTRAINT test_reject "
+                    "CHECK (event_sequence > 1)"
+                )
+            )
+            await persist_execution_event(
+                session, execution.id, "execution.started", payload
+            )
+
+    async with factory() as session:
+        assert (
+            await session.get(ExecutionEventSequenceORM, execution.id) is None
+        )
+        assert (
+            await session.scalar(select(func.count(ExecutionEventORM.id))) == 0
+        )
+        assert await session.scalar(select(func.count(OutboxEventORM.id))) == 0
+
+    async def write() -> None:
+        async with factory() as session, session.begin():
+            await persist_execution_event(
+                session, execution.id, "execution.started", payload
+            )
+
+    await asyncio.gather(*(write() for _ in range(4)))
+    async with factory() as session:
+        events = (
+            await session.scalars(
+                select(ExecutionEventORM).order_by(
+                    ExecutionEventORM.event_sequence
+                )
+            )
+        ).all()
+        outbox = (
+            await session.scalars(
+                select(OutboxEventORM).order_by(OutboxEventORM.event_sequence)
+            )
+        ).all()
+        assert [event.event_sequence for event in events] == [1, 2, 3, 4]
+        assert [row.event_sequence for row in outbox] == [1, 2, 3, 4]
+        for event, row in zip(events, outbox, strict=True):
+            assert event.payload == payload
+            assert event.id == row.execution_event_id
+            assert event.execution_id == row.aggregate_id == execution.id
+            assert event.created_by == row.created_by
+            assert row.status == OutboxStatus.PENDING
+
+
+async def test_unresponsive_worker_handover_on_postgres(
+    postgres_engine: AsyncEngine,
+    tmp_path: Path,
+) -> None:
+    from tests.test_step_handover import (
+        JournalKernel,
+        assert_unresponsive_worker_handover,
+    )
+
+    JournalKernel.configure()
+    await assert_unresponsive_worker_handover(
+        _service(postgres_engine, tmp_path), postgres_engine, tmp_path
+    )

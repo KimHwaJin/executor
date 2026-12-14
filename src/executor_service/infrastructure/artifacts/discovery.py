@@ -3,6 +3,7 @@
 from executor_service.domain.enums import ArtifactStatus
 from executor_service.domain.errors import ArtifactRegistrationError
 from executor_service.domain.runtime import (
+    RuntimeArtifactReader,
     RuntimeStorage,
     RuntimeStorageSnapshot,
 )
@@ -28,20 +29,25 @@ class ArtifactDiscovery:
         before: RuntimeStorageSnapshot,
         status: ArtifactStatus,
     ) -> list[ArtifactDescriptor]:
-        manifest = await driver.read_manifest(
-            workspace.runtime_relative_path, before.manifest_size
-        )
+        path = workspace.runtime_relative_path
+        if isinstance(driver, RuntimeArtifactReader):
+            current, manifest = await driver.snapshot_with_manifest(
+                path, before.manifest_size
+            )
+        else:
+            manifest = await driver.read_manifest(path, before.manifest_size)
+            current = await driver.artifact_snapshot(path)
         manifest_descriptors = await self._manifest_descriptors(
             driver, workspace, manifest, status
         )
-        manifest_uris = {descriptor.uri for descriptor in manifest_descriptors}
-        current = await driver.artifact_snapshot(
-            workspace.runtime_relative_path
-        )
+        declared_paths = {item.relative_path for item in manifest_descriptors}
         previous = {state.path: state for state in before.files}
         automatic: list[ArtifactDescriptor] = []
         for state in current.files:
-            if previous.get(state.path) == state:
+            if (
+                state.path in declared_paths
+                or previous.get(state.path) == state
+            ):
                 continue
             artifact_type = infer_artifact_type(state, workspace)
             if artifact_type is None:
@@ -54,8 +60,7 @@ class ArtifactDiscovery:
                 runtime_type=workspace.runtime_type,
                 metadata={"discovery": "runtime-workspace-diff"},
             )
-            if descriptor.uri not in manifest_uris:
-                automatic.append(descriptor)
+            automatic.append(descriptor)
         return [*manifest_descriptors, *automatic]
 
     async def _manifest_descriptors(

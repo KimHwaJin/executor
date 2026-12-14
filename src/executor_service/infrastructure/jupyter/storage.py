@@ -1,6 +1,8 @@
 """Jupyter notebook, workspace, and artifact storage APIs."""
 
+import mimetypes
 from contextlib import AbstractAsyncContextManager
+from pathlib import PurePosixPath
 from typing import Any
 from uuid import UUID
 
@@ -16,6 +18,28 @@ from executor_service.domain.runtime import (
 from executor_service.infrastructure.jupyter.transport import (
     JupyterHttpTransport,
 )
+
+
+def _notebook_metadata(payload: dict[str, Any]) -> RuntimeFileMetadata | None:
+    # Older extensions acknowledge the write without the file attributes.
+    if "modified_ns" not in payload or "size_bytes" not in payload:
+        return None
+    path = str(payload["notebook_path"])
+    checksum = str(payload["checksum_sha256"])
+    if (
+        len(checksum) != 64
+        or any(c not in "0123456789abcdef" for c in checksum)
+        or int(payload["size_bytes"]) < 0
+    ):
+        raise ValueError("invalid notebook metadata")
+    return RuntimeFileMetadata(
+        path=path,
+        name=PurePosixPath(path).name,
+        size_bytes=int(payload["size_bytes"]),
+        modified_ns=int(payload["modified_ns"]),
+        media_type=mimetypes.guess_type(path)[0],
+        checksum_sha256=checksum,
+    )
 
 
 class JupyterStorageClient:
@@ -54,6 +78,7 @@ class JupyterStorageClient:
                 notebook_path=str(payload["notebook_path"]),
                 prepared_cell_count=int(payload["prepared_cell_count"]),
                 total_cell_count=int(payload["total_cell_count"]),
+                metadata=_notebook_metadata(payload),
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise RuntimeDriverError(
@@ -87,10 +112,28 @@ class JupyterStorageClient:
     async def artifact_snapshot(
         self, workspace_path: str
     ) -> RuntimeStorageSnapshot:
+        snapshot, _ = await self._snapshot(workspace_path, None)
+        return snapshot
+
+    async def snapshot_with_manifest(
+        self, workspace_path: str, start: int
+    ) -> tuple[RuntimeStorageSnapshot, bytes]:
+        snapshot, content = await self._snapshot(workspace_path, start)
+        if content is None:
+            # A server without the combined response ignores manifest_start.
+            content = await self.read_manifest(workspace_path, start)
+        return snapshot, content
+
+    async def _snapshot(
+        self, workspace_path: str, start: int | None
+    ) -> tuple[RuntimeStorageSnapshot, bytes | None]:
+        body: dict[str, Any] = {"workspace_path": workspace_path}
+        if start is not None:
+            body["manifest_start"] = start
         response = await self._transport.request(
             "POST",
             "/executor/storage/artifacts/snapshot",
-            json={"workspace_path": workspace_path},
+            json=body,
             timeout=self._transport.storage_timeout_seconds,
         )
         try:
@@ -104,6 +147,9 @@ class JupyterStorageClient:
                 for item in payload["files"]
             )
             manifest_size = int(payload["manifest_size"])
+            content = payload.get("manifest")
+            if "manifest" in payload and not isinstance(content, str):
+                raise TypeError("manifest must be text")
         except (KeyError, TypeError, ValueError) as exc:
             raise RuntimeDriverError(
                 "Jupyter Artifact snapshot response is invalid."
@@ -111,7 +157,7 @@ class JupyterStorageClient:
         return RuntimeStorageSnapshot(
             files=files,
             manifest_size=manifest_size,
-        )
+        ), content.encode("utf-8") if content is not None else None
 
     async def file_metadata(self, path: str) -> RuntimeFileMetadata:
         response = await self._transport.request(
@@ -162,7 +208,7 @@ class JupyterStorageClient:
 
     async def write_notebook(
         self, path: str, notebook: dict[str, Any]
-    ) -> None:
+    ) -> RuntimeFileMetadata | None:
         response = await self._transport.request(
             "POST",
             "/executor/storage/notebooks/project",
@@ -177,6 +223,7 @@ class JupyterStorageClient:
                 or len(str(payload["checksum_sha256"])) != 64
             ):
                 raise ValueError("invalid notebook projection acknowledgement")
+            return _notebook_metadata(payload)
         except (KeyError, TypeError, ValueError) as exc:
             raise RuntimeDriverError(
                 "Jupyter notebook projection acknowledgement is invalid."

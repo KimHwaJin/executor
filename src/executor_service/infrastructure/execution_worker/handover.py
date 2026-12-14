@@ -43,6 +43,16 @@ class StepHandover:
 
 
 @dataclass(frozen=True, slots=True)
+class StepTiming:
+    """Absolute timeout inputs captured when the Worker starts the Step."""
+
+    step_timeout_seconds: int | None
+    step_started_at: datetime | None
+    operation_timeout_seconds: int | None
+    operation_started_at: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
 class StepRun:
     """One Step's Jupyter journal request, as recorded at Step start."""
 
@@ -52,6 +62,7 @@ class StepRun:
     artifact_baseline: RuntimeStorageSnapshot
     # The kernel process earlier Steps ran on; None before the first Step.
     kernel_instance_id: str | None = None
+    timing: StepTiming | None = None
 
 
 def snapshot_to_json(snapshot: RuntimeStorageSnapshot) -> dict[str, Any]:

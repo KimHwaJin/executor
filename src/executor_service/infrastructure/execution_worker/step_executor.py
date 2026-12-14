@@ -7,8 +7,9 @@ from datetime import datetime
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import select, update
+from sqlalchemy import and_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import load_only
 
 from executor_service.domain.diagnostics import DiagnosticCategory
 from executor_service.domain.enums import ExecutionStatus, StepStatus
@@ -57,6 +58,7 @@ from executor_service.infrastructure.execution_worker.failure_policy import (
 from executor_service.infrastructure.execution_worker.handover import (
     StepHandover,
     StepRun,
+    StepTiming,
     add_handover_completed_event,
     snapshot_from_json,
     snapshot_to_json,
@@ -159,14 +161,46 @@ class ExecutionStepExecutor:
         async with self._session_factory() as session, session.begin():
             execution, _attempt = await require_active_lease(session, lease)
             kernel_instance_id = execution.runtime_instance_id
-            step = await session.scalar(
-                select(ExecutionStepORM).where(
-                    ExecutionStepORM.execution_id == lease.execution_id,
-                    ExecutionStepORM.sequence == sequence,
+            # The attempt/sequence pair is unique. Keep the history optional
+            # so the first run and a retry share one read of the Step.
+            row = (
+                await session.execute(
+                    select(
+                        ExecutionStepORM,
+                        ExecutionStepAttemptORM,
+                        ExecutionOperationORM.operation_timeout_seconds,
+                        ExecutionOperationORM.started_at,
+                    )
+                    .join_from(
+                        ExecutionStepORM,
+                        ExecutionOperationORM,
+                        ExecutionOperationORM.id
+                        == ExecutionStepORM.operation_id,
+                    )
+                    .outerjoin(
+                        ExecutionStepAttemptORM,
+                        and_(
+                            ExecutionStepAttemptORM.execution_attempt_id
+                            == lease.attempt_id,
+                            ExecutionStepAttemptORM.sequence
+                            == ExecutionStepORM.sequence,
+                        ),
+                    )
+                    .where(
+                        ExecutionStepORM.execution_id == lease.execution_id,
+                        ExecutionStepORM.sequence == sequence,
+                    )
                 )
-            )
-            if step is None:
+            ).one_or_none()
+            if row is None:
                 raise ValueError(f"Execution Step {sequence} was not found.")
+            step, history, operation_timeout, operation_start = row
+            timing = StepTiming(
+                step.step_timeout_seconds,
+                now,
+                operation_timeout,
+                operation_start,
+            )
             step.status = StepStatus.RUNNING
             step.output_summary = empty_output_summary()
             step.result_execution_attempt_id = None
@@ -179,13 +213,6 @@ class ExecutionStepExecutor:
             step.result_total_size_bytes = 0
             step.started_at = now
             step.updated_at = now
-            history = await session.scalar(
-                select(ExecutionStepAttemptORM).where(
-                    ExecutionStepAttemptORM.execution_attempt_id
-                    == lease.attempt_id,
-                    ExecutionStepAttemptORM.sequence == sequence,
-                )
-            )
             first_run = history is None
             if history is None:
                 history = ExecutionStepAttemptORM(
@@ -246,6 +273,7 @@ class ExecutionStepExecutor:
             submitted=False,
             artifact_baseline=artifact_baseline,
             kernel_instance_id=kernel_instance_id,
+            timing=timing,
         )
 
     async def load_run(self, lease: ExecutionLease) -> StepRun:
@@ -351,24 +379,42 @@ class ExecutionStepExecutor:
         try:
             async with self._session_factory() as session, session.begin():
                 await require_active_lease(session, lease)
+                values = dict(
+                    status=StepStatus.SUCCEEDED,
+                    output_summary=stored_result.output_summary,
+                    result_manifest_path=stored_result.reference.relative_path,
+                    result_manifest_checksum_sha256=stored_result.reference.checksum_sha256,
+                    result_manifest_size_bytes=stored_result.reference.size_bytes,
+                    result_fencing_token=stored_result.reference.fencing_token,
+                    result_complete=stored_result.complete,
+                    result_representation_count=stored_result.representation_count,
+                    result_total_size_bytes=stored_result.total_size_bytes,
+                    finished_at=now,
+                )
                 step = await session.scalar(
-                    select(ExecutionStepORM).where(
+                    update(ExecutionStepORM)
+                    .where(
                         ExecutionStepORM.execution_id == lease.execution_id,
                         ExecutionStepORM.sequence == sequence,
+                    )
+                    .values(
+                        **values,
+                        result_execution_attempt_id=lease.attempt_id,
+                        updated_at=now,
+                    )
+                    .returning(ExecutionStepORM)
+                    .options(
+                        load_only(
+                            ExecutionStepORM.id,
+                            ExecutionStepORM.operation_id,
+                            ExecutionStepORM.sequence,
+                        )
                     )
                 )
                 if step is None or step.operation_id is None:
                     raise ValueError(
-                        f"Execution Step {sequence} or its Operation was not "
-                        "found."
+                        f"Execution Step {sequence} or its Operation was not found."
                     )
-                output_summary = stored_result.output_summary
-                step.status = StepStatus.SUCCEEDED
-                step.output_summary = output_summary
-                step.result_execution_attempt_id = lease.attempt_id
-                _assign_step_result(step, stored_result)
-                step.finished_at = now
-                step.updated_at = now
                 await session.execute(
                     update(ExecutionStepAttemptORM)
                     .where(
@@ -376,31 +422,7 @@ class ExecutionStepExecutor:
                         == lease.attempt_id,
                         ExecutionStepAttemptORM.sequence == sequence,
                     )
-                    .values(
-                        status=StepStatus.SUCCEEDED,
-                        output_summary=output_summary,
-                        result_manifest_path=(
-                            stored_result.reference.relative_path
-                        ),
-                        result_manifest_checksum_sha256=(
-                            stored_result.reference.checksum_sha256
-                        ),
-                        result_manifest_size_bytes=(
-                            stored_result.reference.size_bytes
-                        ),
-                        result_fencing_token=(
-                            stored_result.reference.fencing_token
-                        ),
-                        result_complete=stored_result.complete,
-                        result_representation_count=(
-                            stored_result.representation_count
-                        ),
-                        result_total_size_bytes=(
-                            stored_result.total_size_bytes
-                        ),
-                        **_usage_values(stored_result),
-                        finished_at=now,
-                    )
+                    .values(**values, **_usage_values(stored_result))
                 )
                 await add_step_completed_event(
                     session,
@@ -486,18 +508,10 @@ class ExecutionStepExecutor:
                 retryable=retryable,
             )
 
-    async def execute(
-        self,
-        driver: RuntimeDriver,
-        runtime_session_id: str,
-        code: str,
-        *,
-        run: StepRun,
-        result_identity: StepResultIdentity,
-        source_reference: ExecutionSourceReference,
-        lease: ExecutionLease,
-        handover: StepHandover | None = None,
-    ) -> Any:
+    async def _load_timing(
+        self, lease: ExecutionLease, sequence: int
+    ) -> StepTiming:
+        """After a handover reuse the persisted start times, never reset them."""
         async with self._session_factory() as session:
             row = (
                 await session.execute(
@@ -514,17 +528,41 @@ class ExecutionStepExecutor:
                     )
                     .where(
                         ExecutionStepORM.execution_id == lease.execution_id,
-                        ExecutionStepORM.sequence == run.sequence,
+                        ExecutionStepORM.sequence == sequence,
                     )
                 )
             ).one()
+        return StepTiming(
+            row.step_timeout_seconds,
+            row.step_started_at,
+            row.operation_timeout_seconds,
+            row.started_at,
+        )
+
+    async def execute(
+        self,
+        driver: RuntimeDriver,
+        runtime_session_id: str,
+        code: str,
+        *,
+        run: StepRun,
+        result_identity: StepResultIdentity,
+        source_reference: ExecutionSourceReference,
+        lease: ExecutionLease,
+        handover: StepHandover | None = None,
+    ) -> Any:
+        timing = run.timing or await self._load_timing(lease, run.sequence)
         # Deadlines are absolute, so a Worker that takes over a Step only
         # waits for the time that remains.
         now = utc_now()
         timeouts: list[tuple[float, float, str]] = []
         for limit, started_at, scope in (
-            (row.step_timeout_seconds, row.step_started_at, "Step"),
-            (row.operation_timeout_seconds, row.started_at, "Operation"),
+            (timing.step_timeout_seconds, timing.step_started_at, "Step"),
+            (
+                timing.operation_timeout_seconds,
+                timing.operation_started_at,
+                "Operation",
+            ),
         ):
             if limit is None:
                 continue

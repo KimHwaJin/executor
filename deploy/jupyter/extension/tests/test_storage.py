@@ -39,6 +39,9 @@ class RuntimeStorageTests(unittest.TestCase):
                     }
                 ],
             )
+            metadata = storage.file_metadata(result["notebook_path"])
+            for key in ("size_bytes", "checksum_sha256", "modified_ns"):
+                self.assertEqual(result[key], metadata[key])
             notebook_path = root / result["notebook_path"]
             notebook = json.loads(notebook_path.read_text(encoding="utf-8"))
             if os.name == "posix":
@@ -70,6 +73,9 @@ class RuntimeStorageTests(unittest.TestCase):
                 notebook_path=result["notebook_path"], notebook=projected
             )
             persisted = json.loads(notebook_path.read_text(encoding="utf-8"))
+            metadata = storage.file_metadata(projection["notebook_path"])
+            for key in ("size_bytes", "checksum_sha256", "modified_ns"):
+                self.assertEqual(projection[key], metadata[key])
             self.assertEqual(projection["cell_count"], 1)
             self.assertEqual(
                 persisted["cells"][0]["outputs"][0]["text"], "hello\n"
@@ -137,6 +143,10 @@ class RuntimeStorageTests(unittest.TestCase):
             manifest.write_text("one\ntwo\n", encoding="utf-8")
 
             result = storage.read_manifest(workspace, 4)
+            snapshot = storage.snapshot_with_manifest(workspace, 4)
+            self.assertEqual(snapshot["manifest"], "two\n")
+            self.assertEqual(snapshot["manifest_size"], 8)
+            self.assertEqual(snapshot["files"], [])
 
         self.assertEqual(result, {"start": 4, "end": 8, "content": "two\n"})
 

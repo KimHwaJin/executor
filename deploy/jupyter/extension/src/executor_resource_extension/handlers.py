@@ -307,9 +307,21 @@ class ArtifactSnapshotHandler(StorageHandler):
     @web.authenticated
     async def post(self) -> None:
         try:
-            result = await asyncio.to_thread(
-                self.storage.snapshot, str(self.payload()["workspace_path"])
-            )
+            payload = self.payload()
+            workspace = str(payload["workspace_path"])
+            if "manifest_start" in payload:
+                start = payload["manifest_start"]
+                if type(start) is not int:
+                    raise StoragePathError(
+                        "Manifest offset must be an integer."
+                    )
+                result = await asyncio.to_thread(
+                    self.storage.snapshot_with_manifest, workspace, start
+                )
+            else:
+                result = await asyncio.to_thread(
+                    self.storage.snapshot, workspace
+                )
         except Exception as exc:
             self.write_storage_error(exc)
             return

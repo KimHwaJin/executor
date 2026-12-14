@@ -22,6 +22,7 @@ from executor_service.domain.enums import ExecutionStatus, TriggerType
 from executor_service.domain.errors import ExecutionNotFoundError
 from executor_service.domain.models import ExecutionStep
 from executor_service.infrastructure.db.models import (
+    ExecutionHandoverORM,
     ExecutionORM,
     ExecutionStepORM,
 )
@@ -129,19 +130,36 @@ class SQLAlchemyExecutionReader:
 
     async def execution(self, execution_id: UUID) -> ExecutionDetailView:
         async with self._session_factory() as session:
-            row = await session.scalar(
-                select(ExecutionORM)
-                .where(ExecutionORM.id == execution_id)
-                .options(
-                    load_only(*EXECUTION_DETAIL_COLUMNS),
-                    noload(ExecutionORM.steps),
+            # A handover is keyed by execution_id. Read it in the same
+            # snapshot so polling a running Execution costs one query.
+            result = (
+                await session.execute(
+                    select(ExecutionORM, ExecutionHandoverORM)
+                    .outerjoin(
+                        ExecutionHandoverORM,
+                        and_(
+                            ExecutionORM.status == ExecutionStatus.RUNNING,
+                            ExecutionHandoverORM.execution_id
+                            == ExecutionORM.id,
+                        ),
+                    )
+                    .where(ExecutionORM.id == execution_id)
+                    .options(
+                        load_only(*EXECUTION_DETAIL_COLUMNS),
+                        noload(ExecutionORM.steps),
+                    )
                 )
-            )
-            if row is None:
+            ).one_or_none()
+            if result is None:
                 raise ExecutionNotFoundError(
                     f"Execution {execution_id} was not found."
                 )
-            reasons = await self._reasons.resolve(session, [row])
+            row, handover = result
+            reasons = await self._reasons.resolve(
+                session,
+                [row],
+                handovers=[] if handover is None else [handover],
+            )
         return execution_detail_view(row, reasons[row.id])
 
     async def wait_until_settled(

@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from executor_service.domain.enums import ArtifactStatus, ArtifactType
 from executor_service.domain.runtime import (
+    RuntimeFileMetadata,
     RuntimeStorage,
     RuntimeStorageSnapshot,
 )
@@ -68,8 +69,12 @@ class ExecutionArtifactManager:
         driver: RuntimeStorage,
         workspace: ExecutionWorkspace,
         lease: ExecutionLease,
+        metadata: RuntimeFileMetadata | None = None,
     ) -> list[UUID]:
-        metadata = await driver.file_metadata(workspace.notebook_path)
+        if metadata is None:
+            metadata = await driver.file_metadata(workspace.notebook_path)
+        elif metadata.path != workspace.notebook_path:
+            raise ValueError("Notebook metadata path mismatch.")
         descriptor = runtime_file_descriptor(
             metadata,
             ArtifactType.NOTEBOOK,

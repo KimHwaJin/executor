@@ -2,12 +2,14 @@
 
 import asyncio
 import json
+from collections.abc import AsyncIterator
 from datetime import timedelta
 from pathlib import Path
 from typing import Any, ClassVar, cast
 from uuid import UUID
 
 import pytest
+import pytest_asyncio
 from redis.asyncio import Redis
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -40,6 +42,7 @@ from executor_service.domain.runtime import (
     RuntimeSessionLostError,
 )
 from executor_service.infrastructure.artifacts import ExecutionArtifactManager
+from executor_service.infrastructure.db.base import Base
 from executor_service.infrastructure.db.models import (
     ExecutionAttemptORM,
     ExecutionEventORM,
@@ -48,7 +51,10 @@ from executor_service.infrastructure.db.models import (
     ExecutionStepORM,
     RuntimeTargetORM,
 )
-from executor_service.infrastructure.db.session import create_session_factory
+from executor_service.infrastructure.db.session import (
+    create_engine,
+    create_session_factory,
+)
 from executor_service.infrastructure.execution_worker import ExecutionWorker
 from executor_service.infrastructure.result_storage import (
     FilesystemExecutionResultStore,
@@ -234,6 +240,19 @@ async def _step_text(
     )
 
 
+@pytest_asyncio.fixture
+async def engine(tmp_path: Path) -> AsyncIterator[AsyncEngine]:
+    # The stale Worker's rollback must never share the replacement's
+    # transaction, as happens with a single in-memory SQLite connection.
+    database = create_engine(f"sqlite+aiosqlite:///{tmp_path}/handover.db")
+    try:
+        async with database.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        yield database
+    finally:
+        await database.dispose()
+
+
 @pytest.fixture(autouse=True)
 def _configure_kernel() -> None:
     JournalKernel.configure()
@@ -325,6 +344,16 @@ async def _expire_lease(engine: AsyncEngine, execution_id: UUID) -> None:
 
 
 async def test_unresponsive_worker_is_replaced_and_fenced_out(
+    execution_service: ExecutionService,
+    engine: AsyncEngine,
+    tmp_path: Path,
+) -> None:
+    await assert_unresponsive_worker_handover(
+        execution_service, engine, tmp_path
+    )
+
+
+async def assert_unresponsive_worker_handover(
     execution_service: ExecutionService,
     engine: AsyncEngine,
     tmp_path: Path,

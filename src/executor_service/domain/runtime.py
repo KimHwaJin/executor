@@ -210,6 +210,7 @@ class RuntimeNotebookPreparationResult:
     notebook_path: str
     prepared_cell_count: int
     total_cell_count: int
+    metadata: "RuntimeFileMetadata | None" = None
 
 
 RuntimeOutputHandler = Callable[[RuntimeOutputRecord], Awaitable[None]]
@@ -286,6 +287,13 @@ class RuntimeFileMetadata:
     checksum_sha256: str
 
 
+@runtime_checkable
+class RuntimeArtifactReader(Protocol):
+    async def snapshot_with_manifest(
+        self, workspace_path: str, start: int
+    ) -> tuple[RuntimeStorageSnapshot, bytes]: ...
+
+
 class RuntimeStorage(Protocol):
     async def prepare_workspace(
         self, workspace_path: str, owner_path: str, owner_uid: int
@@ -305,7 +313,7 @@ class RuntimeStorage(Protocol):
 
     async def write_notebook(
         self, path: str, notebook: dict[str, Any]
-    ) -> None: ...
+    ) -> RuntimeFileMetadata | None: ...
 
     async def read_notebook(self, path: str) -> dict[str, Any]: ...
 

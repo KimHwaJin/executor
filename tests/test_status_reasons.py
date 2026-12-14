@@ -2,7 +2,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import update
+from sqlalchemy import event, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from executor_service.application.commands import (
@@ -213,7 +213,17 @@ async def test_running_has_a_reason_only_while_handed_over(
     execution = await execution_service.submit(_command("running"))
     await _set(engine, execution.id, status=ExecutionStatus.RUNNING)
     queries = _queries(engine)
-    assert (await queries.execution(execution.id)).reason is None
+    statements: list[str] = []
+
+    def record(_conn: Any, _cursor: Any, sql: str, *_args: Any) -> None:
+        statements.append(sql)
+
+    event.listen(engine.sync_engine, "before_cursor_execute", record)
+    try:
+        assert (await queries.execution(execution.id)).reason is None
+        assert len(statements) == 1
+    finally:
+        event.remove(engine.sync_engine, "before_cursor_execute", record)
 
     paused_since = utc_now()
     async with create_session_factory(engine)() as session, session.begin():

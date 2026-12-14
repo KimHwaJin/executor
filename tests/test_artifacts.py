@@ -1,5 +1,6 @@
 import json
 from datetime import timedelta
+from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
@@ -142,6 +143,7 @@ async def _seed_attempt(
 
 
 async def test_artifact_discovery_manifest_lineage_and_idempotency(
+    monkeypatch: pytest.MonkeyPatch,
     execution_service: ExecutionService,
     engine: AsyncEngine,
 ) -> None:
@@ -197,6 +199,8 @@ async def test_artifact_discovery_manifest_lineage_and_idempotency(
         "".join(json.dumps(entry) + "\n" for entry in entries).encode(),
     )
 
+    metadata = AsyncMock(wraps=driver.file_metadata)
+    monkeypatch.setattr(driver, "file_metadata", metadata)
     artifact_ids = await manager.discover_and_register(
         driver=driver,
         workspace=workspace,
@@ -205,6 +209,8 @@ async def test_artifact_discovery_manifest_lineage_and_idempotency(
         sequence=0,
         status=ArtifactStatus.AVAILABLE,
     )
+    paths = [call.args[0] for call in metadata.await_args_list]
+    assert paths.count(f"{workspace.artifacts_path}/reports/summary.md") == 1
     repeated_ids = await manager.discover_and_register(
         driver=driver,
         workspace=workspace,

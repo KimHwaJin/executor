@@ -109,6 +109,16 @@ class RuntimeStorage:
             ),
         }
 
+    def snapshot_with_manifest(
+        self, workspace_path: str, start: int
+    ) -> dict[str, Any]:
+        # Keep the original read order, including truncation handling.
+        manifest = self.read_manifest(workspace_path, start)
+        return {
+            **self.snapshot(workspace_path),
+            "manifest": manifest["content"],
+        }
+
     def prepare_notebook(
         self,
         *,
@@ -175,9 +185,13 @@ class RuntimeStorage:
             "nbformat_minor": 5,
         }
         notebook_path = "/".join((*workspace, "notebooks", "execution.ipynb"))
-        self._write(notebook_path, _json_body(notebook), create_parents=True)
+        body = _json_body(notebook)
+        modified = self._write(notebook_path, body, create_parents=True)
         return {
             "notebook_path": notebook_path,
+            "size_bytes": len(body),
+            "modified_ns": modified,
+            "checksum_sha256": hashlib.sha256(body).hexdigest(),
             "prepared_cell_count": len(notebook_cells),
             "total_cell_count": len(notebook_cells),
         }
@@ -199,9 +213,11 @@ class RuntimeStorage:
         ):
             raise StoragePathError("Notebook projection contract is invalid.")
         body = _json_body(notebook)
-        self._write(notebook_path, body)
+        modified = self._write(notebook_path, body)
         return {
             "notebook_path": notebook_path,
+            "size_bytes": len(body),
+            "modified_ns": modified,
             "cell_count": len(cells),
             "checksum_sha256": hashlib.sha256(body).hexdigest(),
         }
@@ -366,8 +382,8 @@ class RuntimeStorage:
 
     def _write(
         self, path: str, body: bytes, *, create_parents: bool = False
-    ) -> None:
-        """Publish ``body`` atomically, readable by shared-volume viewers."""
+    ) -> int:
+        """Publish atomically and return the written file's mtime in ns."""
 
         *parents, name = _parts(path)
         with self._directory(parents, create=create_parents) as directory:
@@ -386,10 +402,12 @@ class RuntimeStorage:
                     if _ISOLATES:
                         _inherit_owner(handle.fileno(), directory)
                     os.fsync(handle.fileno())
+                    modified = os.fstat(handle.fileno()).st_mtime_ns
                 # A link at the target is replaced, not followed.
                 os.replace(
                     temporary, name, src_dir_fd=directory, dst_dir_fd=directory
                 )
+                return modified
             except BaseException:
                 with suppress(FileNotFoundError):
                     os.unlink(temporary, dir_fd=directory)

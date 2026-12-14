@@ -177,6 +177,13 @@ class JupyterRuntimeDriver:
     ) -> RuntimeStorageSnapshot:
         return await self._storage.artifact_snapshot(workspace_path)
 
+    async def snapshot_with_manifest(
+        self, workspace_path: str, start: int
+    ) -> tuple[RuntimeStorageSnapshot, bytes]:
+        return await self._storage.snapshot_with_manifest(
+            workspace_path, start
+        )
+
     async def file_metadata(self, path: str) -> RuntimeFileMetadata:
         return await self._storage.file_metadata(path)
 
@@ -185,8 +192,8 @@ class JupyterRuntimeDriver:
 
     async def write_notebook(
         self, path: str, notebook: dict[str, Any]
-    ) -> None:
-        await self._storage.write_notebook(path, notebook)
+    ) -> RuntimeFileMetadata | None:
+        return await self._storage.write_notebook(path, notebook)
 
     async def read_notebook(self, path: str) -> dict[str, Any]:
         return await self._storage.read_notebook(path)

@@ -22,6 +22,7 @@ from executor_service.domain.runtime import (
     ExecutionCompletionError,
     RuntimeDriver,
     RuntimeDriverError,
+    RuntimeFileMetadata,
     RuntimeNotebookPreparer,
     RuntimeNotebookSourceCell,
 )
@@ -105,7 +106,10 @@ class NotebookProjector:
                 "Runtime prepared an unexpected notebook path."
             )
         await self.register_artifact(
-            driver=driver, workspace=workspace, lease=lease
+            driver=driver,
+            workspace=workspace,
+            lease=lease,
+            metadata=result.metadata,
         )
 
     async def project(
@@ -123,7 +127,6 @@ class NotebookProjector:
         already read are taken from memory unless ``reread`` asks for
         shared storage to be checked again.
         """
-        await self._assert_active_lease(lease)
         async with self._session_factory() as session, session.begin():
             execution, _attempt = await require_active_lease(session, lease)
             execution.notebook_projection_status = "PENDING"
@@ -200,7 +203,9 @@ class NotebookProjector:
         for attempt in range(1, 4):
             try:
                 await self._assert_active_lease(lease)
-                await driver.write_notebook(workspace.notebook_path, notebook)
+                metadata = await driver.write_notebook(
+                    workspace.notebook_path, notebook
+                )
             except ExecutionLeaseLostError:
                 raise
             except Exception as exc:
@@ -215,7 +220,10 @@ class NotebookProjector:
                     attempt_count=attempt,
                 )
                 await self.register_artifact(
-                    driver=driver, workspace=workspace, lease=lease
+                    driver=driver,
+                    workspace=workspace,
+                    lease=lease,
+                    metadata=metadata,
                 )
                 return True
             break
@@ -293,6 +301,7 @@ class NotebookProjector:
         driver: RuntimeDriver,
         workspace: ExecutionWorkspace,
         lease: ExecutionLease,
+        metadata: RuntimeFileMetadata | None = None,
     ) -> None:
         # Availability means a saved file exists, not that execution succeeded.
         # Preparation precedes Step attempts and may precede kernel creation.
@@ -301,6 +310,7 @@ class NotebookProjector:
                 driver=driver,
                 workspace=workspace,
                 lease=lease,
+                metadata=metadata,
             )
         except ExecutionLeaseLostError:
             raise

@@ -1478,3 +1478,56 @@ async def test_each_operation_gets_one_started_event(
     operation_ids = [payload["operation"]["id"] for payload in started]
     assert len(operation_ids) == 2
     assert len(set(operation_ids)) == 2
+
+
+async def test_step_timeout_inputs_survive_worker_handover(
+    execution_service: ExecutionService,
+    engine: AsyncEngine,
+    tmp_path: Path,
+) -> None:
+    from executor_service.domain.runtime import RuntimeStorageSnapshot
+    from tests.test_status_reasons import _target
+
+    execution = await execution_service.submit(
+        replace(
+            _multi_command("step-timing"),
+            operation_timeout_seconds=120,
+            steps=(StepSpec(0, "pass", step_timeout_seconds=30),),
+        )
+    )
+    async with create_session_factory(engine)() as session, session.begin():
+        session.add(_target())
+    worker, redis = _worker(engine, tmp_path)
+    try:
+        claimed = await worker._claimer.claim(execution.id)
+        assert claimed is not None
+        _, _, lease = claimed
+        executor = worker._step_executor
+        run = await executor.mark_started(
+            lease, 0, RuntimeStorageSnapshot(files=(), manifest_size=0)
+        )
+        assert run.timing is not None
+        assert run.timing.step_timeout_seconds == 30
+        assert run.timing.operation_timeout_seconds == 120
+        assert run.timing.step_started_at is not None
+        assert run.timing.operation_started_at is not None
+        resumed = await executor.load_run(lease)
+        assert resumed.request_id == run.request_id
+        assert resumed.timing is None
+        persisted = await executor._load_timing(lease, resumed.sequence)
+        assert persisted.step_started_at is not None
+        assert persisted.step_started_at.replace(
+            tzinfo=None
+        ) == run.timing.step_started_at.replace(tzinfo=None)
+        assert (
+            persisted.operation_started_at == run.timing.operation_started_at
+        )
+        assert (
+            persisted.step_timeout_seconds == run.timing.step_timeout_seconds
+        )
+        assert (
+            persisted.operation_timeout_seconds
+            == run.timing.operation_timeout_seconds
+        )
+    finally:
+        await redis.aclose()

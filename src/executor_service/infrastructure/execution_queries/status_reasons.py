@@ -94,19 +94,29 @@ class StatusReasonResolver:
         self._selector = RuntimeTargetSelector(settings)
 
     async def resolve(
-        self, session: AsyncSession, rows: Sequence[ExecutionORM]
+        self,
+        session: AsyncSession,
+        rows: Sequence[ExecutionORM],
+        *,
+        handovers: Sequence[ExecutionHandoverORM] | None = None,
     ) -> dict[UUID, StatusReason | None]:
         waits = await self._waits(
             session,
             [row for row in rows if row.status == ExecutionStatus.QUEUED],
         )
-        handovers = await self._handovers(
-            session,
-            [row.id for row in rows if row.status == ExecutionStatus.RUNNING],
-        )
+        if handovers is None:
+            handovers = await self._handovers(
+                session,
+                [
+                    row.id
+                    for row in rows
+                    if row.status == ExecutionStatus.RUNNING
+                ],
+            )
+        by_id = {handover.execution_id: handover for handover in handovers}
         return {
             row.id: waits.get(row.id)
-            or handovers.get(row.id)
+            or _handover_reason(by_id.get(row.id))
             or _stored_reason(row)
             for row in rows
         }
@@ -219,24 +229,31 @@ class StatusReasonResolver:
     @staticmethod
     async def _handovers(
         session: AsyncSession, execution_ids: list[UUID]
-    ) -> dict[UUID, StatusReason]:
+    ) -> Sequence[ExecutionHandoverORM]:
         if not execution_ids:
-            return {}
-        return {
-            handover.execution_id: StatusReason(
-                StatusReasonCode.WORKER_HANDOVER,
-                _MESSAGES[StatusReasonCode.WORKER_HANDOVER],
-                {
-                    "handover_reason": handover.reason.value,
-                    "paused_since": handover.paused_since,
-                },
-            )
-            for handover in await session.scalars(
+            return []
+        return (
+            await session.scalars(
                 select(ExecutionHandoverORM).where(
                     ExecutionHandoverORM.execution_id.in_(execution_ids)
                 )
             )
-        }
+        ).all()
+
+
+def _handover_reason(
+    handover: ExecutionHandoverORM | None,
+) -> StatusReason | None:
+    if handover is None:
+        return None
+    return StatusReason(
+        StatusReasonCode.WORKER_HANDOVER,
+        _MESSAGES[StatusReasonCode.WORKER_HANDOVER],
+        {
+            "handover_reason": handover.reason.value,
+            "paused_since": handover.paused_since,
+        },
+    )
 
 
 def _unavailable(target: RuntimeTargetORM | None) -> str | None:

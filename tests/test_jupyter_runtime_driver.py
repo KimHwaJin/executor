@@ -1231,3 +1231,47 @@ async def test_list_session_ids_rejects_an_invalid_response(payload) -> None:
             await driver.list_session_ids()
     finally:
         await driver.close()
+
+
+@pytest.mark.parametrize("combined", [True, False])
+async def test_snapshot_reads_manifest_from_same_response_when_available(
+    combined: bool,
+) -> None:
+    import json
+
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        body = json.loads(request.content)
+        if request.url.path.endswith("/artifacts/snapshot"):
+            assert body["manifest_start"] == 4
+            return httpx.Response(
+                200,
+                json={
+                    "files": [],
+                    "manifest_size": 7,
+                    **({"manifest": "{}\n"} if combined else {}),
+                },
+            )
+        assert request.url.path.endswith("/manifests/read")
+        assert body["start"] == 4
+        return httpx.Response(
+            200, json={"content": "{}\n", "start": 4, "end": 7}
+        )
+
+    driver = JupyterRuntimeDriver("http://jupyter.invalid", "secret")
+    await driver._client.aclose()
+    driver._client = httpx.AsyncClient(
+        transport=httpx.MockTransport(handler),
+        base_url="http://jupyter.invalid",
+    )
+    try:
+        snapshot, manifest = await driver.snapshot_with_manifest(
+            "users/u/executions/e", 4
+        )
+        assert manifest == b"{}\n"
+        assert snapshot.manifest_size == 7
+        assert len(calls) == (1 if combined else 2)
+    finally:
+        await driver._client.aclose()
