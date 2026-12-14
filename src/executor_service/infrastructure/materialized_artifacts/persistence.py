@@ -4,7 +4,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from uuid import UUID
 
-from sqlalchemy import select, text
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -100,7 +100,7 @@ class MaterializedArtifactPersistence:
         async with self._session_factory() as session, session.begin():
             if session.get_bind().dialect.name == "postgresql":
                 await session.execute(
-                    text("SELECT set_config('lock_timeout', '30s', true)")
+                    select(func.set_config("lock_timeout", "30s", True))
                 )
             execution = await session.scalar(
                 select(ExecutionORM)

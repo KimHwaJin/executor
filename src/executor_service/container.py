@@ -4,7 +4,7 @@ import asyncio
 from functools import partial
 
 from redis.asyncio import Redis
-from sqlalchemy import text
+from sqlalchemy import column, select, table
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from executor_service.application.artifact_content import (
@@ -73,6 +73,7 @@ from executor_service.interfaces.execution_specs import ExecutionSpecResolver
 from executor_service.settings import Settings
 
 EXPECTED_SCHEMA_REVISION = "0021"
+_ALEMBIC_VERSION = table("alembic_version", column("version_num"))
 READINESS_DATABASE_TIMEOUT_SECONDS = 2
 REDIS_PING_TIMEOUT_SECONDS = 1
 
@@ -233,7 +234,7 @@ class ApplicationContainer:
             async with asyncio.timeout(READINESS_DATABASE_TIMEOUT_SECONDS):
                 async with self.readiness_engine.connect() as connection:
                     revision = await connection.scalar(
-                        text("SELECT version_num FROM alembic_version")
+                        select(_ALEMBIC_VERSION.c.version_num)
                     )
             # Pods stay ready while a rolling update moves the schema ahead;
             # migrations that drop columns ship a release after the code

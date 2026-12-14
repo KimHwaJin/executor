@@ -2863,7 +2863,10 @@ async def test_bounded_pool_times_out_instead_of_opening_unlimited_connections(
 async def test_event_sequence_and_outbox_are_atomic_under_contention(
     postgres_engine: AsyncEngine, tmp_path: Path
 ) -> None:
+    from sqlalchemy import CheckConstraint, Column, MetaData, Table
+    from sqlalchemy import event as sql_event
     from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.schema import AddConstraint
 
     from executor_service.infrastructure.execution_worker.event_writer import (
         persist_execution_event,
@@ -2875,12 +2878,19 @@ async def test_event_sequence_and_outbox_are_atomic_under_contention(
     )
     factory = create_session_factory(postgres_engine)
     payload = _started_payload()
+    # Attach the temporary constraint only to test-local metadata.
+    outbox_table = Table(
+        OutboxEventORM.__tablename__,
+        MetaData(),
+        Column(OutboxEventORM.event_sequence.name),
+    )
     with pytest.raises(IntegrityError, match="test_reject"):
         async with factory() as session, session.begin():
             await session.execute(
-                text(
-                    "ALTER TABLE outbox_events ADD CONSTRAINT test_reject "
-                    "CHECK (event_sequence > 1)"
+                AddConstraint(
+                    CheckConstraint(
+                        outbox_table.c.event_sequence > 1, name="test_reject"
+                    )
                 )
             )
             await persist_execution_event(
@@ -2896,13 +2906,30 @@ async def test_event_sequence_and_outbox_are_atomic_under_contention(
         )
         assert await session.scalar(select(func.count(OutboxEventORM.id))) == 0
 
-    async def write() -> None:
+    async def write(event_payload: dict[str, object]) -> None:
         async with factory() as session, session.begin():
-            await persist_execution_event(
-                session, execution.id, "execution.started", payload
-            )
+            # Exclude the initial actor lookup from the write count.
+            owner = await session.get(ExecutionORM, execution.id)
+            assert owner is not None
+            connection = (await session.connection()).sync_connection
+            statements = 0
 
-    await asyncio.gather(*(write() for _ in range(4)))
+            def count(*_args: object) -> None:
+                nonlocal statements
+                statements += 1
+
+            sql_event.listen(connection, "before_cursor_execute", count)
+            try:
+                await persist_execution_event(
+                    session, owner.id, "execution.started", event_payload
+                )
+                await session.flush()
+            finally:
+                sql_event.remove(connection, "before_cursor_execute", count)
+            assert statements == 1
+
+    payloads = [_started_payload() for _ in range(4)]
+    await asyncio.gather(*(write(item) for item in payloads))
     async with factory() as session:
         events = (
             await session.scalars(
@@ -2919,11 +2946,18 @@ async def test_event_sequence_and_outbox_are_atomic_under_contention(
         assert [event.event_sequence for event in events] == [1, 2, 3, 4]
         assert [row.event_sequence for row in outbox] == [1, 2, 3, 4]
         for event, row in zip(events, outbox, strict=True):
-            assert event.payload == payload
+            payloads.remove(event.payload)
             assert event.id == row.execution_event_id
             assert event.execution_id == row.aggregate_id == execution.id
             assert event.created_by == row.created_by
+            assert event.created_by_client == row.created_by_client
+            assert event.created_at == row.created_at == row.available_at
+            assert event.updated_at == row.updated_at
+            assert event.event_type == row.event_type == "execution.started"
+            assert row.aggregate_type == "Execution"
+            assert row.attempt_count == 0
             assert row.status == OutboxStatus.PENDING
+        assert not payloads
 
 
 async def test_unresponsive_worker_handover_on_postgres(

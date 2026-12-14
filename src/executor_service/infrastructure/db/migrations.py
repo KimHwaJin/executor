@@ -7,7 +7,7 @@ from contextlib import contextmanager, nullcontext
 
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import Connection, text
+from sqlalchemy import Connection, func, select
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from executor_service.settings import Settings
@@ -41,12 +41,10 @@ def migration_transaction(
             ),
         ):
             connection.execute(
-                text("SELECT set_config(:name, :value, true)"),
-                {"name": name, "value": f"{seconds * 1000}ms"},
+                select(func.set_config(name, f"{seconds * 1000}ms", True))
             )
         connection.execute(
-            text("SELECT pg_advisory_xact_lock(:key)"),
-            {"key": MIGRATION_LOCK_ID},
+            select(func.pg_advisory_xact_lock(MIGRATION_LOCK_ID))
         )
         yield
     # PostgreSQL releases the transaction lock on commit, rollback, or disconnect.

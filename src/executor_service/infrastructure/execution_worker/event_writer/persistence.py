@@ -1,11 +1,22 @@
 """Persist ordered public Execution events and their Outbox records."""
 
+from typing import cast
 from uuid import UUID, uuid4
 
-from sqlalchemy import JSON, bindparam, text
+from sqlalchemy import (
+    Insert,
+    Table,
+    bindparam,
+    insert,
+    lambda_stmt,
+    literal,
+    select,
+)
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from executor_service.domain.enums import OutboxStatus
 from executor_service.domain.models import utc_now
 from executor_service.infrastructure.db.models import (
     ExecutionEventORM,
@@ -19,40 +30,87 @@ from executor_service.infrastructure.events import (
     validate_execution_event_payload,
 )
 
-# Send only one statement per event. Each INSERT consumes the exact row
-# returned by its predecessor. The caller's transaction still owns all three
-# writes and the associated Step state transition.
-_POSTGRES_EVENT = text("""
-    WITH allocated AS (
-        INSERT INTO execution_event_sequences (execution_id, last_sequence)
-        VALUES (:execution_id, 1)
-        ON CONFLICT (execution_id) DO UPDATE
-            SET last_sequence = execution_event_sequences.last_sequence + 1
-        RETURNING execution_id, last_sequence
-    ), recorded AS (
-        INSERT INTO execution_events (
-            id, execution_id, event_sequence, event_type, schema_version, payload,
-            created_by_client, created_by, updated_by_client, updated_by,
-            created_at, updated_at
+
+def _postgres_event_statement() -> Insert:
+    """Chain all three writes through RETURNING in the caller's transaction."""
+    sequences = cast(Table, ExecutionEventSequenceORM.__table__)
+    events = cast(Table, ExecutionEventORM.__table__)
+    outbox = cast(Table, OutboxEventORM.__table__)
+    allocated = (
+        pg_insert(sequences)
+        .values(execution_id=bindparam("execution_id"), last_sequence=1)
+        .on_conflict_do_update(
+            index_elements=[sequences.c.execution_id],
+            set_={sequences.c.last_sequence: sequences.c.last_sequence + 1},
         )
-        SELECT :event_id, execution_id, last_sequence, :event_type, :schema_version,
-               :payload, :client, :actor, :client, :actor, :now, :now
-        FROM allocated
-        RETURNING id, execution_id, event_sequence, event_type,
-                  created_by_client, created_by, updated_by_client, updated_by,
-                  created_at, updated_at
+        .returning(sequences.c.execution_id, sequences.c.last_sequence)
+        .cte("allocated")
     )
-    INSERT INTO outbox_events (
-        id, aggregate_type, aggregate_id, event_sequence, event_type,
-        execution_event_id, created_by_client, created_by,
-        updated_by_client, updated_by, status, attempt_count,
-        available_at, created_at, updated_at
+
+    client = bindparam("client", type_=events.c.created_by_client.type)
+    actor = bindparam("actor", type_=events.c.created_by.type)
+    now = bindparam("now", type_=events.c.created_at.type)
+    # Keep each target column next to its source in the INSERT ... SELECT.
+    event_values = {
+        events.c.id: bindparam("event_id", type_=events.c.id.type),
+        events.c.execution_id: allocated.c.execution_id,
+        events.c.event_sequence: allocated.c.last_sequence,
+        events.c.event_type: bindparam(
+            "event_type", type_=events.c.event_type.type
+        ),
+        events.c.schema_version: literal(EXECUTION_EVENT_SCHEMA_VERSION),
+        events.c.payload: bindparam("payload", type_=events.c.payload.type),
+        events.c.created_by_client: client,
+        events.c.created_by: actor,
+        events.c.updated_by_client: client,
+        events.c.updated_by: actor,
+        events.c.created_at: now,
+        events.c.updated_at: now,
+    }
+    recorded = (
+        insert(events)
+        .from_select(list(event_values), select(*event_values.values()))
+        .returning(
+            events.c.id,
+            events.c.execution_id,
+            events.c.event_sequence,
+            events.c.event_type,
+            events.c.created_by_client,
+            events.c.created_by,
+            events.c.updated_by_client,
+            events.c.updated_by,
+            events.c.created_at,
+            events.c.updated_at,
+        )
+        .cte("recorded")
     )
-    SELECT :outbox_id, 'Execution', execution_id, event_sequence, event_type,
-           id, created_by_client, created_by, updated_by_client, updated_by,
-           'PENDING', 0, created_at, created_at, updated_at
-    FROM recorded
-""").bindparams(bindparam("payload", type_=JSON))
+    outbox_values = {
+        outbox.c.id: bindparam("outbox_id", type_=outbox.c.id.type),
+        outbox.c.aggregate_type: literal("Execution"),
+        outbox.c.aggregate_id: recorded.c.execution_id,
+        outbox.c.event_sequence: recorded.c.event_sequence,
+        outbox.c.event_type: recorded.c.event_type,
+        outbox.c.execution_event_id: recorded.c.id,
+        outbox.c.created_by_client: recorded.c.created_by_client,
+        outbox.c.created_by: recorded.c.created_by,
+        outbox.c.updated_by_client: recorded.c.updated_by_client,
+        outbox.c.updated_by: recorded.c.updated_by,
+        outbox.c.status: literal(
+            OutboxStatus.PENDING, type_=outbox.c.status.type
+        ),
+        outbox.c.attempt_count: literal(0),
+        outbox.c.available_at: recorded.c.created_at,
+        outbox.c.created_at: recorded.c.created_at,
+        outbox.c.updated_at: recorded.c.updated_at,
+    }
+    return insert(outbox).from_select(
+        list(outbox_values), select(*outbox_values.values())
+    )
+
+
+# PostgreSQL ON CONFLICT disables structural statement caching. The shape
+# here is fixed and all per-event values are supplied at execution time.
+_POSTGRES_EVENT = lambda_stmt(_postgres_event_statement, enable_tracking=False)
 
 
 async def persist_execution_event(
@@ -74,7 +132,6 @@ async def persist_execution_event(
                 "event_id": uuid4(),
                 "outbox_id": uuid4(),
                 "event_type": event_type,
-                "schema_version": EXECUTION_EVENT_SCHEMA_VERSION,
                 "payload": validate_execution_event_payload(
                     event_type, payload
                 ),
