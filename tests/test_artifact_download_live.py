@@ -51,11 +51,14 @@ from executor_service.infrastructure.db.models import (
     RuntimeTargetORM,
 )
 from executor_service.infrastructure.jupyter import JupyterRuntimeDriver
-from executor_service.infrastructure.workspace import ExecutionWorkspace
+from executor_service.infrastructure.workspace import (
+    ExecutionWorkspace,
+    WorkspaceManager,
+)
 from executor_service.interfaces.http.app import create_app
 from tests.jupyter_cells import run_cell
 from tests.runtime_credentials import runtime_credential_fields
-from tests.test_rest_execution_api import _submit_payload
+from tests.test_rest_execution_api import IDENTITY_HEADERS, _submit_payload
 from tests.test_rest_execution_api import rest_client as rest_client
 
 pytestmark = pytest.mark.skipif(
@@ -95,6 +98,13 @@ def _live_jupyter() -> Iterator[LiveJupyter]:
                     "JUPYTER_TOKEN",
                     "--env",
                     "PYTHONPATH=/opt/download-extension/src",
+                    "--env",
+                    "JUPYTER_ROOT_DIR=/workspace/pv",
+                    # Local bind mount, same UID as the local runtime stack.
+                    "--user",
+                    "1000:1000",
+                    "--env",
+                    "JUPYTER_SHARED_KERNEL_UID=1",
                     "--mount",
                     f"type=bind,src={repo / 'deploy/jupyter/extension'},dst=/opt/download-extension,readonly",
                     "--mount",
@@ -289,7 +299,9 @@ class ProxyResponse(StreamingResponse):
 @asynccontextmanager
 async def bff(executor_url: str) -> AsyncIterator[str]:
     app = FastAPI()
-    async with httpx.AsyncClient(base_url=executor_url, timeout=60) as client:
+    async with httpx.AsyncClient(
+        base_url=executor_url, headers=IDENTITY_HEADERS, timeout=60
+    ) as client:
 
         @app.get("/api/v1/artifacts/{artifact_id}/content")
         async def download(artifact_id: str, request: Request) -> Response:
@@ -320,14 +332,15 @@ async def test_real_notebook_download_after_report_and_manual_edits(
     submitted = await client.post("/api/v1/executions", json=_submit_payload())
     assert submitted.status_code == 202, submitted.text
     execution_id = UUID(submitted.json()["execution_id"])
-    workspace = f"users/download-test/projects/live/sessions/{profile}/executions/{execution_id}"
+    plan = WorkspaceManager().plan(
+        await container.execution_service.get(execution_id)
+    )
+    workspace = plan.runtime_relative_path
     notebook_path = f"{workspace}/notebooks/execution.ipynb"
     driver = JupyterRuntimeDriver(jupyter.endpoint, jupyter.token)
     kernel: str | None = None
     try:
-        await driver.prepare_workspace(
-            workspace, "users/download-test", 100_000
-        )
+        await driver.prepare_workspace(workspace, plan.owner_path, 100_000)
         kernel = await driver.start_session(profile, workspace)
         notebook = nbformat.v4.new_notebook()
         for index in range(7):
@@ -517,7 +530,11 @@ async def test_separate_pool_pvs_never_cross_read_or_write(
         )
         assert submitted.status_code == 202
         execution_id = UUID(submitted.json()["execution_id"])
-        workspace = f"users/test/executions/{execution_id}"
+        workspace = (
+            WorkspaceManager()
+            .plan(await container.execution_service.get(execution_id))
+            .runtime_relative_path
+        )
         notebook_path = f"{workspace}/notebooks/execution.ipynb"
         report_path = f"{workspace}/reports/final-report.md"
         for runtime, marker in [(jupyter, "interactive"), (batch, "batch")]:
@@ -678,9 +695,14 @@ async def test_separate_pool_pvs_never_cross_read_or_write(
                 .values(enabled=False)
             )
         async with serve(create_app(container)) as endpoint:
-            async with httpx.AsyncClient(base_url=endpoint) as external:
+            async with httpx.AsyncClient(
+                base_url=endpoint, headers=IDENTITY_HEADERS
+            ) as external:
                 failed = await external.get(route)
-        assert failed.status_code >= 400
+        assert failed.status_code >= 400 and failed.status_code not in (
+            401,
+            403,
+        )
         assert failed.content != b"interactive"
 
 
@@ -692,10 +714,10 @@ async def test_large_binary_empty_file_and_atomic_replacement(
     submitted = await client.post("/api/v1/executions", json=_submit_payload())
     assert submitted.status_code == 202
     execution_id = UUID(submitted.json()["execution_id"])
-    relative = (
-        "users/download-test/projects/live/sessions/binary/"
-        f"executions/{execution_id}/artifacts/logs/file.bin"
+    plan = WorkspaceManager().plan(
+        await container.execution_service.get(execution_id)
     )
+    relative = f"{plan.artifacts_path}/logs/file.bin"
     path = jupyter.root / relative
     path.parent.mkdir(parents=True)
     target_id, artifact_id = uuid4(), uuid4()
