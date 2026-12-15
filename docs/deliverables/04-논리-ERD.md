@@ -187,8 +187,8 @@ erDiagram
         속성 Target_ID_이름 "Target ID · 이름"
         속성 풀
     }
-    RuntimeUserId["RuntimeUserId (Runtime 사용자 번호)"] {
-        식별자 사용자_번호 PK "사용자 번호 (OS UID = 100000 + 번호)"
+    RuntimeUserId["RuntimeUserId (사용자 번호)"] {
+        식별자 사용자_번호 PK
         속성 테넌트_사용자 "테넌트 · 사용자"
         속성 번호_부여_시각
     }
@@ -235,7 +235,7 @@ erDiagram
     RuntimeTarget ||..o| RuntimeTargetPurge : "삭제 시 흔적"
     MaintenanceRun ||--o{ MaintenanceRunTarget : "중지 대상"
     MaintenanceRunTarget }o--|| Execution : "대상 실행"
-    RuntimeUserId ||..o{ Execution : "실행 사용자 (FK 없음)"
+    RuntimeUserId ||..o{ Execution : "실행 사용자"
 ```
 
 ### 6.2 엔터티와 속성
@@ -415,13 +415,13 @@ Runtime 영역. 물리 테이블 `runtime_target_purges`.
 | 2 | Target ID · 이름 |  |
 | 3 | 풀 |  |
 
-#### 6.2.17 RuntimeUserId (Runtime 사용자 번호)
+#### 6.2.17 RuntimeUserId (사용자 번호)
 
-Runtime 영역. 물리 테이블 `runtime_user_ids`. 행은 추가만 하고 바꾸거나 지우지 않는다.
+Runtime 영역. 물리 테이블 `runtime_user_ids`. 사용자 코드는 OS UID `100000 + 사용자 번호`로 돈다. 행은 추가만 하고 바꾸거나 지우지 않는다.
 
 | No | 속성 | 식별자 |
 |---|---|---|
-| 1 | 사용자 번호 (OS UID = 100000 + 번호) | # |
+| 1 | 사용자 번호 | # |
 | 2 | 테넌트 · 사용자 |  |
 | 3 | 번호 부여 시각 |  |
 
@@ -497,7 +497,7 @@ Runtime 영역. 물리 테이블 `runtime_user_ids`. 행은 추가만 하고 바
 | 18 | RuntimeTarget | 1 | 0..1 | RuntimeTargetPurge | 삭제 시 흔적 | 없음 (값으로만 참조) |
 | 19 | MaintenanceRun | 1 | 0..N | MaintenanceRunTarget | 중지 대상 | FK |
 | 20 | MaintenanceRunTarget | 0..N | 1 | Execution | 대상 실행 | FK |
-| 21 | RuntimeUserId | 1 | 0..N | Execution | 실행 사용자 (FK 없음) | 없음 (값으로만 참조) |
+| 21 | RuntimeUserId | 1 | 0..N | Execution | 실행 사용자 | 없음 (값으로만 참조) |
 
 A 하나에 B가 "B 쪽" 개수만큼, B 하나에 A가 "A 쪽" 개수만큼 대응한다. Execution은 Attempt, StepAttempt, Artifact, Event에도 직접 연결된다(조회 단축용 실행 ID). 여기에는 그림과 같이 상위 관계만 적었다.
 
