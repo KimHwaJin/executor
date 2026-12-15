@@ -4,17 +4,18 @@
 |---|---|
 | 시스템 | Executor (코드 실행 서비스) |
 | 산출물 | 5. 물리 ERD |
-| 버전 | 1.2 |
-| 작성일 | 2026-11-25 |
-| 기준 | 저장소 `kimhwajin/executor` `main` `3a43a90`, 스키마 리비전 `0017` |
+| 버전 | 1.3 |
+| 작성일 | 2026-12-15 |
+| 기준 | 저장소 `kimhwajin/executor` `main` `b2309af`, 스키마 리비전 `0021` |
 
 | 버전 | 일자 | 내용 |
 |---|---|---|
 | 1.0 | 2026-11-25 | 최초 작성 |
 | 1.1 | 2026-11-27 | 그림에 감사 컬럼을 포함한 모든 컬럼을 표시 |
 | 1.2 | 2026-11-27 | Markdown에 텍스트 ERD(7장) 추가, 삭제 규칙에 SET NULL 추가 |
+| 1.3 | 2026-12-15 | 스키마 리비전 `0021` 반영: `runtime_user_ids`, `purged_stream_tenants` 테이블과 `executions`·`runtime_targets` 컬럼 4개 추가 |
 
-PostgreSQL에 만들어지는 20개 테이블과 그 사이의 외래 키를 보여준다. 그림은 ORM 모델에서 자동 생성하므로 스키마와 어긋나지 않는다(`scripts/deliverables/schema.py`). 그림 원본은 `diagrams/05-물리-ERD.drawio`이고, 컬럼별 정의는 Table 정의서에 있다.
+PostgreSQL에 만들어지는 22개 테이블과 그 사이의 외래 키를 보여준다. 그림은 ORM 모델에서 자동 생성하므로 스키마와 어긋나지 않는다(`scripts/deliverables/schema.py`). 그림 원본은 `diagrams/05-물리-ERD.drawio`이고, 컬럼별 정의는 Table 정의서에 있다.
 
 ## 1. 물리 ERD
 
@@ -35,6 +36,7 @@ PostgreSQL에 만들어지는 20개 테이블과 그 사이의 외래 키를 보
 
 - **상태값은 문자열 + CHECK 제약.** PostgreSQL enum 타입을 쓰지 않아 값 추가가 마이그레이션 한 줄이다. 허용값의 원본은 `domain/enums.py`.
 - **Runtime Target에는 FK를 걸지 않는다.** `runtime_target_id`는 일반 UUID 컬럼이고, 삭제된 Target은 `runtime_target_purges`에서 해석한다.
+- **테넌트·사용자 값으로만 묶는 테이블.** `runtime_user_ids`는 (`tenant_id`, `user_id`) UNIQUE로 사용자마다 번호 하나를 주고(OS UID = 100000 + `id`), 행을 바꾸거나 지우지 않는다. `purged_stream_tenants`는 Execution이 모두 purge된 테넌트를 남겨 이벤트 Stream 보존 정리가 계속 그 테넌트를 찾게 한다. 둘 다 `executions`에 FK가 없다.
 - **이력은 지우지 않고 쌓는다.** `execution_attempts`, `execution_step_attempts`는 불변이고 `execution_steps`는 현재 결과만 가리킨다.
 - **조회 단축용 `execution_id`.** 하위 테이블 대부분이 `executions`를 직접 참조해, 실행 단위 조회와 `ON DELETE CASCADE`가 한 번에 된다.
 
@@ -77,7 +79,7 @@ PostgreSQL에 만들어지는 20개 테이블과 그 사이의 외래 키를 보
 
 ## 6. 마이그레이션
 
-Alembic 리비전 `0001`~`0017`. 기동 시 `DB_AUTO_MIGRATE=true`면 Pod가 직접 upgrade한다. 앱은 `alembic_version`이 `0017` 이상이면 ready다. 컬럼 삭제·이름 변경은 코드가 그 컬럼을 쓰지 않게 된 다음 릴리스에서 한다(확장 후 축소). 롤링 업데이트 중 구·신 Pod가 같은 스키마를 쓰기 때문이다.
+Alembic 리비전 `0001`~`0021`. 기동 시 `DB_AUTO_MIGRATE=true`면 Pod가 직접 upgrade한다. 앱은 `alembic_version`이 `EXPECTED_SCHEMA_REVISION`(`0021`) 이상이면 ready다. 컬럼 삭제·이름 변경은 코드가 그 컬럼을 쓰지 않게 된 다음 릴리스에서 한다(확장 후 축소). 롤링 업데이트 중 구·신 Pod가 같은 스키마를 쓰기 때문이다.
 
 | 리비전 | 내용 |
 |---|---|
@@ -98,6 +100,10 @@ Alembic 리비전 `0001`~`0017`. 기동 시 `DB_AUTO_MIGRATE=true`면 Pod가 직
 | 0015 | 감사 컬럼을 호출 클라이언트 기준으로 |
 | 0016 | 이벤트의 `runtime.session_id`를 `kernel_id`로 |
 | 0017 | Step 시도의 커널 최대 메모리와 CPU 시간(`peak_memory_bytes`, `cpu_seconds`) |
+| 0018 | 테넌트 사용자별 Runtime OS UID 번호(`runtime_user_ids`) |
+| 0019 | 기록만 purge한 Execution 표시(`executions.records_purged_at`) |
+| 0020 | Target 상태 점검 세대(`runtime_targets.probe_generation`), purge 재시도(`executions.purge_retry_at`), Stream 정리 테넌트(`purged_stream_tenants`) |
+| 0021 | Step이 도는 커널 프로세스(`executions.runtime_instance_id`) |
 
 <!-- md-only:start -->
 

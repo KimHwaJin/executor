@@ -4,16 +4,17 @@
 |---|---|
 | 시스템 | Executor (코드 실행 서비스) |
 | 산출물 | 4. 논리 ERD |
-| 버전 | 1.1 |
-| 작성일 | 2026-11-25 |
-| 기준 | 저장소 `kimhwajin/executor` `main` `3a43a90`, 스키마 리비전 `0017` |
+| 버전 | 1.2 |
+| 작성일 | 2026-12-15 |
+| 기준 | 저장소 `kimhwajin/executor` `main` `b2309af`, 스키마 리비전 `0021` |
 
 | 버전 | 일자 | 내용 |
 |---|---|---|
 | 1.0 | 2026-11-25 | 최초 작성 |
 | 1.1 | 2026-11-27 | Markdown에 텍스트 ERD(6장) 추가 |
+| 1.2 | 2026-12-15 | 스키마 리비전 `0021` 반영: RuntimeUserId, PurgedStreamTenant 엔터티와 Execution·RuntimeTarget 속성 추가 |
 
-Executor의 데이터는 8개 업무 영역, 20개 엔터티로 이루어진다. 중심은 `Execution > Operation > Step`(요청한 것)과 `Attempt > StepAttempt`(실제로 돌린 것)의 두 축이다. 그림 원본은 `diagrams/04-논리-ERD.drawio`다.
+Executor의 데이터는 8개 업무 영역, 22개 엔터티로 이루어진다. 중심은 `Execution > Operation > Step`(요청한 것)과 `Attempt > StepAttempt`(실제로 돌린 것)의 두 축이다. 그림 원본은 `diagrams/04-논리-ERD.drawio`다.
 
 ## 1. 논리 ERD
 
@@ -27,8 +28,8 @@ Executor의 데이터는 8개 업무 영역, 20개 엔터티로 이루어진다.
 | 실행 시도 | Attempt, StepAttempt, Retry | 실제로 돌린 기록. claim 한 번이 Attempt 하나. 재시도와 Worker 교체마다 늘어난다 |
 | 인계 | StepRun, Handover | Step 시도의 Jupyter 저널 요청(인계 시 새 Worker가 따라 읽을 대상)과, 다른 Worker를 기다리는 인계 표시 |
 | 결과 | Artifact, Diagnostic | 작업공간 산출물 등록, 실패·누락 관찰 기록 |
-| 이벤트 | Event, EventSequence, Outbox | 실행 타임라인(조회 API용)과 Redis 발행 대기열 |
-| Runtime | RuntimeTarget, RuntimeTargetPurge | Jupyter 서버 등록과 관측값, 삭제된 Target의 흔적 |
+| 이벤트 | Event, EventSequence, Outbox, PurgedStreamTenant | 실행 타임라인(조회 API용), Redis 발행 대기열, Execution이 모두 purge된 테넌트(Stream 보존 정리 대상) |
+| Runtime | RuntimeTarget, RuntimeTargetPurge, RuntimeUserId | Jupyter 서버 등록과 관측값, 삭제된 Target의 흔적, 테넌트 사용자별 Runtime OS UID 번호 |
 | 운영 | ExecutorMaintenance, MaintenanceRun, MaintenanceRunTarget, BackgroundPassLease | 접수 중단, 실행 일괄 중지, 주기 작업 단일 실행 |
 | 멱등 | CommandReceipt | 관리 명령과 Artifact 생성의 재요청 응답 |
 
@@ -50,6 +51,7 @@ Executor의 데이터는 8개 업무 영역, 20개 엔터티로 이루어진다.
 | StepAttempt – Artifact, Artifact – Artifact | 0..1 : 0..N | 산출물을 만든 시도, 파생 산출물 |
 | RuntimeTarget – Execution·Attempt | 0..1 : 0..N, 참조 무결성 없음 | Target을 삭제해도 실행 이력이 남아야 하므로 값으로만 참조. 삭제된 Target은 RuntimeTargetPurge로 해석 |
 | MaintenanceRun – MaintenanceRunTarget – Execution | 1 : 0..N, N : 1 | 일괄 중지 요청과 그 대상 실행 |
+| RuntimeUserId – Execution | 1 : 0..N, 참조 무결성 없음 | (테넌트, 사용자) 값으로 대응. 사용자가 처음 실행할 때 번호를 받고, 그 사용자의 코드는 이 번호의 OS UID로 돈다 |
 
 ## 4. 상태
 
@@ -76,6 +78,7 @@ Execution의 상태 전이는 프로그램 명세서의 상태 전이도에 있�
 | 관리 명령, Artifact 생성 | (범위, 멱등 키) in CommandReceipt |
 | Artifact 중복 등록 | 중복 판별 해시 |
 | Jupyter 저널 요청 | 저널 요청 ID |
+| Runtime OS UID | (테넌트, 사용자). 번호는 한 번 주면 바꾸거나 지우지 않아 다른 사용자에게 다시 가지 않는다 |
 
 <!-- md-only:start -->
 
@@ -83,7 +86,7 @@ Execution의 상태 전이는 프로그램 명세서의 상태 전이도에 있�
 
 ## 6. 텍스트 ERD
 
-그림과 같은 내용을 글로 적은 것이다. 엔터티 20개와 그 속성, 관계 20개를 모두 담았다. Mermaid를 그려 주는 화면(GitHub 등)에서는 6.1이 그림으로 보인다.
+그림과 같은 내용을 글로 적은 것이다. 엔터티 22개와 그 속성, 관계 21개를 모두 담았다. Mermaid를 그려 주는 화면(GitHub 등)에서는 6.1이 그림으로 보인다.
 
 ### 6.1 논리 ERD
 
@@ -97,7 +100,8 @@ erDiagram
         속성 실행_방식 "실행 방식 (SINGLE / MULTI)"
         속성 상태
         속성 제출_멱등_키
-        속성 배정된_Target_커널_세션 "배정된 Target · 커널 세션"
+        속성 배정된_Target_커널_세션_프로세스 "배정된 Target · 커널 세션 · 프로세스"
+        속성 기록_정리_시각_정리_재시도 "기록 정리 시각 · 정리 재시도"
     }
     Operation["Operation (오퍼레이션)"] {
         식별자 오퍼레이션_ID PK
@@ -166,6 +170,9 @@ erDiagram
         속성 시도_횟수
         속성 발행_시각
     }
+    PurgedStreamTenant["PurgedStreamTenant (Stream 정리 테넌트)"] {
+        식별자 테넌트_ID PK
+    }
     RuntimeTarget["RuntimeTarget (Jupyter 서버)"] {
         식별자 Target_ID PK
         속성 이름_풀 "이름 · 풀"
@@ -173,11 +180,17 @@ erDiagram
         속성 상태
         속성 동시_실행_한도
         속성 관측값 "관측값 (세션 · CPU · 메모리)"
+        속성 상태_점검_세대
     }
     RuntimeTargetPurge["RuntimeTargetPurge (삭제된 Target)"] {
         식별자 삭제_이력_ID PK
         속성 Target_ID_이름 "Target ID · 이름"
         속성 풀
+    }
+    RuntimeUserId["RuntimeUserId (Runtime 사용자 번호)"] {
+        식별자 사용자_번호 PK "사용자 번호 (OS UID = 100000 + 번호)"
+        속성 테넌트_사용자 "테넌트 · 사용자"
+        속성 번호_부여_시각
     }
     ExecutorMaintenance["ExecutorMaintenance (접수 상태)"] {
         속성 접수_상태 "접수 상태 (ACTIVE / DRAINING)"
@@ -222,6 +235,7 @@ erDiagram
     RuntimeTarget ||..o| RuntimeTargetPurge : "삭제 시 흔적"
     MaintenanceRun ||--o{ MaintenanceRunTarget : "중지 대상"
     MaintenanceRunTarget }o--|| Execution : "대상 실행"
+    RuntimeUserId ||..o{ Execution : "실행 사용자 (FK 없음)"
 ```
 
 ### 6.2 엔터티와 속성
@@ -239,7 +253,8 @@ erDiagram
 | 3 | 실행 방식 (SINGLE / MULTI) |  |
 | 4 | 상태 |  |
 | 5 | 제출 멱등 키 |  |
-| 6 | 배정된 Target · 커널 세션 |  |
+| 6 | 배정된 Target · 커널 세션 · 프로세스 |  |
+| 7 | 기록 정리 시각 · 정리 재시도 |  |
 
 #### 6.2.2 Operation (오퍼레이션)
 
@@ -368,7 +383,15 @@ erDiagram
 | 2 | 시도 횟수 |  |
 | 3 | 발행 시각 |  |
 
-#### 6.2.14 RuntimeTarget (Jupyter 서버)
+#### 6.2.14 PurgedStreamTenant (Stream 정리 테넌트)
+
+이벤트 영역. 물리 테이블 `purged_stream_tenants`. Execution이 모두 purge된 테넌트를 남겨, 그 테넌트의 이벤트 Stream도 보존 정리 대상에 계속 들게 한다.
+
+| No | 속성 | 식별자 |
+|---|---|---|
+| 1 | 테넌트 ID | # |
+
+#### 6.2.15 RuntimeTarget (Jupyter 서버)
 
 Runtime 영역. 물리 테이블 `runtime_targets`.
 
@@ -380,8 +403,9 @@ Runtime 영역. 물리 테이블 `runtime_targets`.
 | 4 | 상태 |  |
 | 5 | 동시 실행 한도 |  |
 | 6 | 관측값 (세션 · CPU · 메모리) |  |
+| 7 | 상태 점검 세대 |  |
 
-#### 6.2.15 RuntimeTargetPurge (삭제된 Target)
+#### 6.2.16 RuntimeTargetPurge (삭제된 Target)
 
 Runtime 영역. 물리 테이블 `runtime_target_purges`.
 
@@ -391,7 +415,17 @@ Runtime 영역. 물리 테이블 `runtime_target_purges`.
 | 2 | Target ID · 이름 |  |
 | 3 | 풀 |  |
 
-#### 6.2.16 ExecutorMaintenance (접수 상태)
+#### 6.2.17 RuntimeUserId (Runtime 사용자 번호)
+
+Runtime 영역. 물리 테이블 `runtime_user_ids`. 행은 추가만 하고 바꾸거나 지우지 않는다.
+
+| No | 속성 | 식별자 |
+|---|---|---|
+| 1 | 사용자 번호 (OS UID = 100000 + 번호) | # |
+| 2 | 테넌트 · 사용자 |  |
+| 3 | 번호 부여 시각 |  |
+
+#### 6.2.18 ExecutorMaintenance (접수 상태)
 
 운영 영역. 물리 테이블 `executor_maintenance`.
 
@@ -399,7 +433,7 @@ Runtime 영역. 물리 테이블 `runtime_target_purges`.
 |---|---|---|
 | 1 | 접수 상태 (ACTIVE / DRAINING) |  |
 
-#### 6.2.17 MaintenanceRun (일괄 중지)
+#### 6.2.19 MaintenanceRun (일괄 중지)
 
 운영 영역. 물리 테이블 `maintenance_runs`.
 
@@ -410,7 +444,7 @@ Runtime 영역. 물리 테이블 `runtime_target_purges`.
 | 3 | 상태 |  |
 | 4 | 소유권 (lease) |  |
 
-#### 6.2.18 MaintenanceRunTarget (중지 대상)
+#### 6.2.20 MaintenanceRunTarget (중지 대상)
 
 운영 영역. 물리 테이블 `maintenance_run_targets`.
 
@@ -420,7 +454,7 @@ Runtime 영역. 물리 테이블 `runtime_target_purges`.
 | 2 | 선택 당시 실행 상태 |  |
 | 3 | 상태 |  |
 
-#### 6.2.19 BackgroundPassLease (주기 작업)
+#### 6.2.21 BackgroundPassLease (주기 작업)
 
 운영 영역. 물리 테이블 `event_retention_lease`.
 
@@ -429,7 +463,7 @@ Runtime 영역. 물리 테이블 `runtime_target_purges`.
 | 1 | 작업 종류 |  |
 | 2 | 소유 Worker · 만료 |  |
 
-#### 6.2.20 CommandReceipt (명령 영수증)
+#### 6.2.22 CommandReceipt (명령 영수증)
 
 멱등 영역. 물리 테이블 `command_receipts`.
 
@@ -463,6 +497,7 @@ Runtime 영역. 물리 테이블 `runtime_target_purges`.
 | 18 | RuntimeTarget | 1 | 0..1 | RuntimeTargetPurge | 삭제 시 흔적 | 없음 (값으로만 참조) |
 | 19 | MaintenanceRun | 1 | 0..N | MaintenanceRunTarget | 중지 대상 | FK |
 | 20 | MaintenanceRunTarget | 0..N | 1 | Execution | 대상 실행 | FK |
+| 21 | RuntimeUserId | 1 | 0..N | Execution | 실행 사용자 (FK 없음) | 없음 (값으로만 참조) |
 
 A 하나에 B가 "B 쪽" 개수만큼, B 하나에 A가 "A 쪽" 개수만큼 대응한다. Execution은 Attempt, StepAttempt, Artifact, Event에도 직접 연결된다(조회 단축용 실행 ID). 여기에는 그림과 같이 상위 관계만 적었다.
 
