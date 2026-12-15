@@ -29,7 +29,7 @@
           <mxGeometry x="1330" y="600" width="270" height="170" as="geometry" />
         </mxCell>
         <mxCell id="c10" value="Execution (실행)" vertex="1" parent="1" style="swimlane;fontStyle=1;childLayout=stackLayout;horizontal=1;startSize=26;horizontalStack=0;resizeParent=1;resizeParentMax=0;collapsible=0;marginBottom=0;html=1;fontFamily=Malgun Gothic;fontSize=12;fillColor=#dae8fc;strokeColor=#6c8ebf;swimlaneFillColor=#ffffff;">
-          <mxGeometry x="370" y="80" width="210" height="146" as="geometry" />
+          <mxGeometry x="370" y="80" width="210" height="166" as="geometry" />
         </mxCell>
         <mxCell id="c11" value="# 실행 ID" vertex="1" parent="c10" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacingLeft=6;overflow=hidden;portConstraint=eastwest;fontFamily=Malgun Gothic;fontSize=11;">
           <mxGeometry y="26" width="210" height="20" as="geometry" />
@@ -46,8 +46,11 @@
         <mxCell id="c15" value="제출 멱등 키" vertex="1" parent="c10" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacingLeft=6;overflow=hidden;portConstraint=eastwest;fontFamily=Malgun Gothic;fontSize=11;">
           <mxGeometry y="106" width="210" height="20" as="geometry" />
         </mxCell>
-        <mxCell id="c16" value="배정된 Target · 커널 세션" vertex="1" parent="c10" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacingLeft=6;overflow=hidden;portConstraint=eastwest;fontFamily=Malgun Gothic;fontSize=11;">
+        <mxCell id="c16" value="배정된 Target · 커널 세션 · 프로세스" vertex="1" parent="c10" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacingLeft=6;overflow=hidden;portConstraint=eastwest;fontFamily=Malgun Gothic;fontSize=11;">
           <mxGeometry y="126" width="210" height="20" as="geometry" />
+        </mxCell>
+        <mxCell id="c122" value="기록 정리 시각 · 정리 재시도" vertex="1" parent="c10" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacingLeft=6;overflow=hidden;portConstraint=eastwest;fontFamily=Malgun Gothic;fontSize=11;">
+          <mxGeometry y="146" width="210" height="20" as="geometry" />
         </mxCell>
         <mxCell id="c17" value="Operation (오퍼레이션)" vertex="1" parent="1" style="swimlane;fontStyle=1;childLayout=stackLayout;horizontal=1;startSize=26;horizontalStack=0;resizeParent=1;resizeParentMax=0;collapsible=0;marginBottom=0;html=1;fontFamily=Malgun Gothic;fontSize=12;fillColor=#dae8fc;strokeColor=#6c8ebf;swimlaneFillColor=#ffffff;">
           <mxGeometry x="710" y="80" width="210" height="126" as="geometry" />
@@ -184,6 +187,12 @@
         <mxCell id="c61" value="발행 시각" vertex="1" parent="c58" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacingLeft=6;overflow=hidden;portConstraint=eastwest;fontFamily=Malgun Gothic;fontSize=11;">
           <mxGeometry y="66" width="210" height="20" as="geometry" />
         </mxCell>
+        <mxCell id="c128" value="PurgedStreamTenant (Stream 정리 테넌트)" vertex="1" parent="1" style="swimlane;fontStyle=1;childLayout=stackLayout;horizontal=1;startSize=26;horizontalStack=0;resizeParent=1;resizeParentMax=0;collapsible=0;marginBottom=0;html=1;fontFamily=Malgun Gothic;fontSize=12;fillColor=#d5e8d4;strokeColor=#82b366;swimlaneFillColor=#ffffff;">
+          <mxGeometry x="370" y="910" width="210" height="46" as="geometry" />
+        </mxCell>
+        <mxCell id="c129" value="# 테넌트 ID" vertex="1" parent="c128" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacingLeft=6;overflow=hidden;portConstraint=eastwest;fontFamily=Malgun Gothic;fontSize=11;">
+          <mxGeometry y="26" width="210" height="20" as="geometry" />
+        </mxCell>
         <mxCell id="c62" value="Diagnostic (진단)" vertex="1" parent="1" style="swimlane;fontStyle=1;childLayout=stackLayout;horizontal=1;startSize=26;horizontalStack=0;resizeParent=1;resizeParentMax=0;collapsible=0;marginBottom=0;html=1;fontFamily=Malgun Gothic;fontSize=12;fillColor=#e1d5e7;strokeColor=#9673a6;swimlaneFillColor=#ffffff;">
           <mxGeometry x="1360" y="80" width="210" height="86" as="geometry" />
         </mxCell>
@@ -215,7 +224,7 @@
           <mxGeometry y="106" width="210" height="20" as="geometry" />
         </mxCell>
         <mxCell id="c72" value="RuntimeTarget (Jupyter 서버)" vertex="1" parent="1" style="swimlane;fontStyle=1;childLayout=stackLayout;horizontal=1;startSize=26;horizontalStack=0;resizeParent=1;resizeParentMax=0;collapsible=0;marginBottom=0;html=1;fontFamily=Malgun Gothic;fontSize=12;fillColor=#f5f5f5;strokeColor=#666666;swimlaneFillColor=#ffffff;">
-          <mxGeometry x="60" y="80" width="210" height="146" as="geometry" />
+          <mxGeometry x="60" y="80" width="210" height="166" as="geometry" />
         </mxCell>
         <mxCell id="c73" value="# Target ID" vertex="1" parent="c72" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacingLeft=6;overflow=hidden;portConstraint=eastwest;fontFamily=Malgun Gothic;fontSize=11;">
           <mxGeometry y="26" width="210" height="20" as="geometry" />
@@ -235,8 +244,11 @@
         <mxCell id="c78" value="관측값 (세션 · CPU · 메모리)" vertex="1" parent="c72" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacingLeft=6;overflow=hidden;portConstraint=eastwest;fontFamily=Malgun Gothic;fontSize=11;">
           <mxGeometry y="126" width="210" height="20" as="geometry" />
         </mxCell>
+        <mxCell id="c123" value="상태 점검 세대" vertex="1" parent="c72" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacingLeft=6;overflow=hidden;portConstraint=eastwest;fontFamily=Malgun Gothic;fontSize=11;">
+          <mxGeometry y="146" width="210" height="20" as="geometry" />
+        </mxCell>
         <mxCell id="c79" value="RuntimeTargetPurge (삭제된 Target)" vertex="1" parent="1" style="swimlane;fontStyle=1;childLayout=stackLayout;horizontal=1;startSize=26;horizontalStack=0;resizeParent=1;resizeParentMax=0;collapsible=0;marginBottom=0;html=1;fontFamily=Malgun Gothic;fontSize=12;fillColor=#f5f5f5;strokeColor=#666666;swimlaneFillColor=#ffffff;">
-          <mxGeometry x="60" y="370" width="210" height="86" as="geometry" />
+          <mxGeometry x="60" y="270" width="210" height="86" as="geometry" />
         </mxCell>
         <mxCell id="c80" value="# 삭제 이력 ID" vertex="1" parent="c79" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacingLeft=6;overflow=hidden;portConstraint=eastwest;fontFamily=Malgun Gothic;fontSize=11;">
           <mxGeometry y="26" width="210" height="20" as="geometry" />
@@ -245,6 +257,18 @@
           <mxGeometry y="46" width="210" height="20" as="geometry" />
         </mxCell>
         <mxCell id="c82" value="풀" vertex="1" parent="c79" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacingLeft=6;overflow=hidden;portConstraint=eastwest;fontFamily=Malgun Gothic;fontSize=11;">
+          <mxGeometry y="66" width="210" height="20" as="geometry" />
+        </mxCell>
+        <mxCell id="c124" value="RuntimeUserId (Runtime 사용자 번호)" vertex="1" parent="1" style="swimlane;fontStyle=1;childLayout=stackLayout;horizontal=1;startSize=26;horizontalStack=0;resizeParent=1;resizeParentMax=0;collapsible=0;marginBottom=0;html=1;fontFamily=Malgun Gothic;fontSize=12;fillColor=#f5f5f5;strokeColor=#666666;swimlaneFillColor=#ffffff;">
+          <mxGeometry x="60" y="390" width="210" height="86" as="geometry" />
+        </mxCell>
+        <mxCell id="c125" value="# 사용자 번호 (OS UID = 100000 + 번호)" vertex="1" parent="c124" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacingLeft=6;overflow=hidden;portConstraint=eastwest;fontFamily=Malgun Gothic;fontSize=11;">
+          <mxGeometry y="26" width="210" height="20" as="geometry" />
+        </mxCell>
+        <mxCell id="c126" value="테넌트 · 사용자" vertex="1" parent="c124" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacingLeft=6;overflow=hidden;portConstraint=eastwest;fontFamily=Malgun Gothic;fontSize=11;">
+          <mxGeometry y="46" width="210" height="20" as="geometry" />
+        </mxCell>
+        <mxCell id="c127" value="번호 부여 시각" vertex="1" parent="c124" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacingLeft=6;overflow=hidden;portConstraint=eastwest;fontFamily=Malgun Gothic;fontSize=11;">
           <mxGeometry y="66" width="210" height="20" as="geometry" />
         </mxCell>
         <mxCell id="c83" value="ExecutorMaintenance (접수 상태)" vertex="1" parent="1" style="swimlane;fontStyle=1;childLayout=stackLayout;horizontal=1;startSize=26;horizontalStack=0;resizeParent=1;resizeParentMax=0;collapsible=0;marginBottom=0;html=1;fontFamily=Malgun Gothic;fontSize=12;fillColor=#f8cecc;strokeColor=#b85450;swimlaneFillColor=#ffffff;">
@@ -384,6 +408,14 @@
             <Array as="points">
               <mxPoint x="320" y="901" />
               <mxPoint x="320" y="225" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="c130" value="실행 사용자 (FK 없음)" edge="1" parent="1" source="c124" target="c10" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontFamily=Malgun Gothic;fontSize=12;fontSize=11;labelBackgroundColor=#ffffff;endArrow=block;endFill=1;startArrow=ERmandOne;endArrow=ERzeroToMany;startFill=0;endFill=0;strokeColor=#444444;dashed=1;exitX=1;exitY=0.5;entryX=0;entryY=0.95;">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="310" y="433" />
+              <mxPoint x="310" y="238" />
             </Array>
           </mxGeometry>
         </mxCell>
