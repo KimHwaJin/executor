@@ -29,14 +29,14 @@
 | 11 | `execution_event_sequences` | 이벤트 순번 | 이벤트 | 실행별 이벤트 순번 카운터 | 2 | 없음 |
 | 12 | `execution_events` | 실행 이벤트 | 이벤트 | 실행 타임라인의 이벤트 1건 | 12 | 종료 후 90일 |
 | 13 | `outbox_events` | 발행 대기열 | 이벤트 | Redis 발행 대기·완료 1건 | 17 | 발행 후 7일 |
-| 14 | `runtime_targets` | Runtime Target | Runtime | 등록된 Jupyter 서버 | 36 | 수동 |
-| 15 | `runtime_target_purges` | 삭제된 Target | Runtime | 삭제된 Target의 흔적 | 12 | 없음 |
-| 16 | `executor_maintenance` | 접수 상태 | 운영 | 전체 접수 상태(항상 1행) | 9 | - |
-| 17 | `maintenance_runs` | 일괄 중지 | 운영 | 실행 일괄 중지 요청 | 18 | 없음 |
-| 18 | `maintenance_run_targets` | 일괄 중지 대상 | 운영 | 일괄 중지 대상 실행 | 14 | 없음 |
-| 19 | `event_retention_lease` | 주기 작업 lease | 운영 | 주기 작업 단일 실행 표시(작업 종류당 1행) | 8 | - |
-| 20 | `purged_stream_tenants` | Stream 정리 테넌트 | 이벤트 | Execution이 모두 purge된 테넌트(Stream 정리용) | 1 | 없음 |
-| 21 | `runtime_user_ids` | Runtime 사용자 번호 | Runtime | 테넌트 사용자 1명의 Runtime OS UID 번호 | 4 | 없음(불변) |
+| 14 | `purged_stream_tenants` | Stream 정리 테넌트 | 이벤트 | Execution이 모두 purge된 테넌트(Stream 정리용) | 1 | 없음 |
+| 15 | `runtime_targets` | Runtime Target | Runtime | 등록된 Jupyter 서버 | 36 | 수동 |
+| 16 | `runtime_target_purges` | 삭제된 Target | Runtime | 삭제된 Target의 흔적 | 12 | 없음 |
+| 17 | `runtime_user_ids` | Runtime 사용자 번호 | Runtime | 테넌트 사용자 1명의 Runtime OS UID 번호 | 4 | 없음(불변) |
+| 18 | `executor_maintenance` | 접수 상태 | 운영 | 전체 접수 상태(항상 1행) | 9 | - |
+| 19 | `maintenance_runs` | 일괄 중지 | 운영 | 실행 일괄 중지 요청 | 18 | 없음 |
+| 20 | `maintenance_run_targets` | 일괄 중지 대상 | 운영 | 일괄 중지 대상 실행 | 14 | 없음 |
+| 21 | `event_retention_lease` | 주기 작업 lease | 운영 | 주기 작업 단일 실행 표시(작업 종류당 1행) | 8 | - |
 | 22 | `command_receipts` | 명령 영수증 | 멱등 | 관리 명령·Artifact 생성의 멱등 응답 | 7 | 없음 |
 
 ## 2. 테이블별 정의
@@ -537,7 +537,18 @@
 | 7 | `ix_outbox_pending` | INDEX | status, available_at, created_at |  |
 | 8 | `ix_outbox_pending_event_order` | INDEX | aggregate_type, aggregate_id, event_sequence | WHERE status = 'PENDING' |
 
-### 2.14 runtime_targets (Runtime Target)
+### 2.14 purged_stream_tenants (Stream 정리 테넌트)
+
+이벤트 영역. Execution이 모두 purge된 테넌트(Stream 정리용). 정리 정책: 없음
+
+| No | 컬럼 ID | 타입 | NULL | 키 | 기본값 | 설명 |
+|---|---|---|---|---|---|---|
+| 1 | `tenant_id` | VARCHAR(64) | N | PK |  | Execution이 모두 purge된 테넌트. 이벤트 Stream 보존 정리 대상으로 남긴다 |
+
+| No | 제약·인덱스 이름 | 종류 | 컬럼 | 내용 |
+|---|---|---|---|---|
+
+### 2.15 runtime_targets (Runtime Target)
 
 Runtime 영역. 등록된 Jupyter 서버. 정리 정책: 수동
 
@@ -591,7 +602,7 @@ Runtime 영역. 등록된 Jupyter 서버. 정리 정책: 수동
 | 7 | `ix_runtime_targets_created_cursor` | INDEX | created_at, id |  |
 | 8 | `ix_runtime_targets_pool_status` | INDEX | pool, enabled, status |  |
 
-### 2.15 runtime_target_purges (삭제된 Target)
+### 2.16 runtime_target_purges (삭제된 Target)
 
 Runtime 영역. 삭제된 Target의 흔적. 정리 정책: 없음
 
@@ -616,7 +627,22 @@ Runtime 영역. 삭제된 Target의 흔적. 정리 정책: 없음
 | 2 | `ck_runtime_target_purges_valid_runtime_type` | CHECK |  | `runtime_type IN ('JUPYTER')` |
 | 3 | `uq_runtime_target_purges_target_id` | UNIQUE | target_id |  |
 
-### 2.16 executor_maintenance (접수 상태)
+### 2.17 runtime_user_ids (Runtime 사용자 번호)
+
+Runtime 영역. 테넌트 사용자 1명의 Runtime OS UID 번호. 정리 정책: 없음(불변)
+
+| No | 컬럼 ID | 타입 | NULL | 키 | 기본값 | 설명 |
+|---|---|---|---|---|---|---|
+| 1 | `id` | INTEGER | N | PK |  | 번호. Runtime OS UID = 100000 + id |
+| 2 | `tenant_id` | VARCHAR(64) | N | UK |  | 테넌트 |
+| 3 | `user_id` | VARCHAR(255) | N | UK |  | 요청 사용자(X-User-Id) |
+| 4 | `created_at` | TIMESTAMPTZ | N |  | `앱 생성` | 생성 시각 |
+
+| No | 제약·인덱스 이름 | 종류 | 컬럼 | 내용 |
+|---|---|---|---|---|
+| 1 | `uq_runtime_user_ids_tenant_user` | UNIQUE | tenant_id, user_id |  |
+
+### 2.18 executor_maintenance (접수 상태)
 
 운영 영역. 전체 접수 상태(항상 1행). 정리 정책: -
 
@@ -638,7 +664,7 @@ Runtime 영역. 삭제된 Target의 흔적. 정리 정책: 없음
 | 2 | `ck_executor_maintenance_singleton_key` | CHECK |  | `singleton_key = 'executor'` |
 | 3 | `ck_executor_maintenance_valid_admission_state` | CHECK |  | `admission_state IN ('ACTIVE', 'DRAINING')` |
 
-### 2.17 maintenance_runs (일괄 중지)
+### 2.19 maintenance_runs (일괄 중지)
 
 운영 영역. 실행 일괄 중지 요청. 정리 정책: 없음
 
@@ -672,7 +698,7 @@ Runtime 영역. 삭제된 Target의 흔적. 정리 정책: 없음
 | 5 | `ix_maintenance_runs_created` | INDEX | created_at, id |  |
 | 6 | `ix_maintenance_runs_recovery` | INDEX | status, lease_expires_at |  |
 
-### 2.18 maintenance_run_targets (일괄 중지 대상)
+### 2.20 maintenance_run_targets (일괄 중지 대상)
 
 운영 영역. 일괄 중지 대상 실행. 정리 정책: 없음
 
@@ -702,7 +728,7 @@ Runtime 영역. 삭제된 Target의 흔적. 정리 정책: 없음
 | 5 | `ix_maintenance_run_targets_cursor` | INDEX | maintenance_run_id, created_at, id |  |
 | 6 | `ix_maintenance_run_targets_run_status` | INDEX | maintenance_run_id, status |  |
 
-### 2.19 event_retention_lease (주기 작업 lease)
+### 2.21 event_retention_lease (주기 작업 lease)
 
 운영 영역. 주기 작업 단일 실행 표시(작업 종류당 1행). 정리 정책: -
 
@@ -720,32 +746,6 @@ Runtime 영역. 삭제된 Target의 흔적. 정리 정책: 없음
 | No | 제약·인덱스 이름 | 종류 | 컬럼 | 내용 |
 |---|---|---|---|---|
 | 1 | `ck_event_retention_lease_complete_lease` | CHECK |  | `(lease_owner IS NULL) = (lease_expires_at IS NULL)` |
-
-### 2.20 purged_stream_tenants (Stream 정리 테넌트)
-
-이벤트 영역. Execution이 모두 purge된 테넌트(Stream 정리용). 정리 정책: 없음
-
-| No | 컬럼 ID | 타입 | NULL | 키 | 기본값 | 설명 |
-|---|---|---|---|---|---|---|
-| 1 | `tenant_id` | VARCHAR(64) | N | PK |  | Execution이 모두 purge된 테넌트. 이벤트 Stream 보존 정리 대상으로 남긴다 |
-
-| No | 제약·인덱스 이름 | 종류 | 컬럼 | 내용 |
-|---|---|---|---|---|
-
-### 2.21 runtime_user_ids (Runtime 사용자 번호)
-
-Runtime 영역. 테넌트 사용자 1명의 Runtime OS UID 번호. 정리 정책: 없음(불변)
-
-| No | 컬럼 ID | 타입 | NULL | 키 | 기본값 | 설명 |
-|---|---|---|---|---|---|---|
-| 1 | `id` | INTEGER | N | PK |  | 번호. Runtime OS UID = 100000 + id |
-| 2 | `tenant_id` | VARCHAR(64) | N | UK |  | 테넌트 |
-| 3 | `user_id` | VARCHAR(255) | N | UK |  | 요청 사용자(X-User-Id) |
-| 4 | `created_at` | TIMESTAMPTZ | N |  | `앱 생성` | 생성 시각 |
-
-| No | 제약·인덱스 이름 | 종류 | 컬럼 | 내용 |
-|---|---|---|---|---|
-| 1 | `uq_runtime_user_ids_tenant_user` | UNIQUE | tenant_id, user_id |  |
 
 ### 2.22 command_receipts (명령 영수증)
 
