@@ -25,6 +25,8 @@ DESC = {
         "request_fingerprint": "요청 본문 지문(sha256). 같은 키로 다른 요청이 오면 충돌",
         "cancel_idempotency_key": "취소 요청 멱등 키",
         "records_purged_at": "purge(RECORDS)로 Step·이벤트·결과를 지운 시각. 행은 Artifact 조회를 위해 남는다",
+        "purge_retry_at": "purge가 저장소 오류로 이 실행을 건너뛴 시각. 다음 purge에서 뒤로 미룬다",
+        "runtime_instance_id": "첫 Step을 실행한 커널 프로세스. 이후 Step은 이 프로세스에서만 실행한다(재시작 감지)",
         "status": "Execution 상태",
         "operation_mode": "SINGLE / MULTI",
         "operation_wait_timeout_seconds": "MULTI가 다음 Operation을 기다리는 최대 초(30 이상)",
@@ -193,6 +195,7 @@ DESC = {
         "last_error": "마지막 발행 오류",
     },
     "runtime_targets": {
+        "probe_generation": "진행 중인 상태 점검의 세대. 점검 중 설정이 바뀌거나 다른 점검이 끝나면 옛 결과를 버린다",
         "name": "Target 이름(유일)",
         "connection_config": "접속 설정 JSON(URL 등)",
         "connection_key": "물리 서버 식별 키. 같은 서버 중복 등록 방지",
@@ -251,6 +254,9 @@ DESC = {
         "last_started_at": "마지막 시작",
         "last_completed_at": "마지막 완료",
         "last_error": "마지막 오류",
+    },
+    "purged_stream_tenants": {
+        "tenant_id": "실행이 모두 purge된 테넌트. 이벤트 Stream 보존 정리 대상에 계속 남긴다",
     },
     "runtime_user_ids": {
         "id": "번호. 커널 OS UID = 100000 + id. 행은 추가만 하므로 UID가 재사용되지 않는다",

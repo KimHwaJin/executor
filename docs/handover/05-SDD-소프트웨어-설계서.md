@@ -3,8 +3,7 @@
 | 항목 | 값 |
 |---|---|
 | 대상 | Executor 서비스 (`kimhwajin/executor`) |
-| 기준 | `main` `c30ed34` (2026-12-06), 스키마 `0019` |
-| 미반영 | PR 49(열림): 커널 프로세스 연속성 검사, 리비전 `0020`·`0021` |
+| 기준 | `main` `0bfccb6` (2026-12-15), 스키마 `0021` |
 | 관련 문서 | [01 소스코드 설명서](01-소스코드-설명서.md), [02 DB 설계서](02-DB-설계서.md), [03 운영자 가이드](03-운영자-가이드.md), [04 유지보수 가이드](04-유지보수-가이드.md), [06 ADR](06-ADR-아키텍처-결정-기록.md) |
 
 파일 경로는 모두 저장소 루트 기준 전체 경로다(이름만 있는 `config.yml` 등은 루트 파일). 공유 폴더 문서는 공유 폴더 기준 경로로 적는다.
@@ -135,7 +134,7 @@ Pod 하나 = 프로세스 하나 = asyncio 이벤트 루프 하나. 그 안에�
 |---|---|---|
 | HTTP 요청 처리(Uvicorn) | 요청마다 | 짧은 DB 트랜잭션. 다운로드는 스트리밍 |
 | execution-reconciler | 1 | 1초 주기 또는 wake |
-| 실행 작업(job) | 최대 `EXECUTION_WORKER_MAX_ACTIVE`(20) + 취소 | 대부분 Jupyter 응답 대기. 파일 쓰기는 스레드 풀 |
+| 실행 작업(job) | 최대 `EXECUTION_WORKER_MAX_ACTIVE`(20) + 취소 최대 `EXECUTION_WORKER_MAX_CANCELLATIONS`(4) | 대부분 Jupyter 응답 대기. 파일 쓰기는 스레드 풀 |
 | lease heartbeat | 실행마다 | 15초 |
 | Outbox 발행 | 1 | 0.5초 |
 | 클러스터 주기 작업 6종 | 각 1 | 15초 또는 600초, 클러스터에서 한 Pod만 실제 수행 |
@@ -211,15 +210,15 @@ ERD와 테이블 정의는 [02 문서](02-DB-설계서.md).
 | 시나리오 | 흐름 | 상세 |
 |---|---|---|
 | 제출 | 검증 → 멱등 조회 → 스냅샷(연결 없이) → INSERT → 202 → 같은 Pod Worker wake | 01 문서 4.1 |
-| SINGLE 실행 | admission → claim(Target, fencing, lease, Attempt) → 작업공간·노트북·커널 → Step마다 저널 실행·결과 봉인·DB 반영 → 노트북 반영 → 커널 삭제 → 완료 이벤트 | 01 문서 4.2 |
+| SINGLE 실행 | admission → claim(Target, fencing, lease, Attempt) → 작업공간·노트북 → 커널 예약(ID를 DB에 기록) → 예약 커널 시작 → Step마다 저널 실행(첫 Step의 커널 프로세스를 기록하고 이후 Step은 그 프로세스에서만)·결과 봉인·DB 반영 → 노트북 반영 → 커널 삭제 → 완료 이벤트 | 01 문서 4.2 |
 | MULTI | 첫 Operation 후 WAITING_FOR_OPERATION(커널 유지) → Operation 추가 시 같은 Target·커널로 QUEUED → … → finalize 또는 대기 초과로 종료 | `src/executor_service/infrastructure/execution_worker/multi_runner.py`, `src/executor_service/infrastructure/execution_worker/multi_lifecycle.py` |
-| 취소 | API가 CANCEL_REQUESTED → Worker가 취소 lease 획득, fencing 증가 → 커널 interrupt·확인 → CANCELLED | `src/executor_service/infrastructure/execution_worker/cancellation.py` |
+| 취소 | API가 CANCEL_REQUESTED → Worker가 Pod당 최대 4개씩 취소 lease 획득, fencing 증가 → 커널 interrupt·확인 → CANCELLED | `src/executor_service/infrastructure/execution_worker/cancellation.py` |
 | 시간 초과 | Step·Operation 한도 초과 → interrupt → 멈춤 확인 결과(`runtime_abort_status`)로 실패 확정 | `src/executor_service/infrastructure/execution_worker/run_finalizer.py` |
 | 실패 후 재시도 | TOOL_ERROR면 커널 1시간 보존 → `POST retry` → 같은 커널에서 실패 Step부터 | `src/executor_service/infrastructure/execution_worker/claiming.py` 보존 세션 |
 | 스케일 인 | SIGTERM → claim 중단 → 30초 대기 → 남은 Step은 handover 기록 → 다른 Pod가 저널 재생 | 01 문서 5.2 |
 | Pod 크래시 | lease 60초 만료 → lease-recovery가 저널 있으면 인계, 없으면 LEASE_EXPIRED | 01 문서 5.2 |
 | 스케일 아웃 | 새 Pod 기동 정리 → 1초 폴링으로 대기 실행을 나눠 가짐. 설정 불필요 | 03 문서 3장 |
-| Jupyter 장애 | 시작 전이면 QUEUED로 되돌리고 Target OFFLINE(최대 2회), 실행 중이면 RUNTIME_SESSION_LOST. probe 복구 시 ACTIVE | 01 문서 4.2 |
+| Jupyter 장애 | 커널이 확실히 시작되지 않았으면(예약 만료, 연결 실패) QUEUED로 되돌리고 Target OFFLINE(최대 2회), 실행 중이거나 커널이 재시작됐으면 RUNTIME_SESSION_LOST. probe 복구 시 ACTIVE | 01 문서 4.2 |
 | 이벤트 발행 | 상태 변경 트랜잭션에 이벤트+Outbox → 발행기가 순서대로 XADD → PUBLISHED | 01 문서 4.3 |
 
 흐름도 그림은 공유 폴더 `executor-deliverables/diagrams/03-흐름-*.drawio`(제출, Worker 실행, MULTI, 취소, 인계, 이벤트).
@@ -269,7 +268,7 @@ Redis Stream `executor.events.{tenant}`, 봉투 필드 `event_id`, `event_type`,
 
 ### 6.6 Runtime 계약 (Executor ↔ Jupyter 확장)
 
-Executor 쪽 계약은 `src/executor_service/domain/runtime.py`의 `RuntimeDriver`, Jupyter 쪽 구현은 확장 라우트 `/executor/kernels/{id}/executions`(저널), `/executor/resource-status`, `/executor/kernel-usage`, `/executor/storage/...`. 확장과 Executor는 함께 버전을 관리하며, 새 필드는 "없으면 예전처럼" 동작하게 만든다.
+Executor 쪽 계약은 `src/executor_service/domain/runtime.py`의 `RuntimeDriver`, Jupyter 쪽 구현은 확장 라우트 `/executor/kernel-reservations`(커널 예약과 활성화), `/executor/kernels/{id}/executions`(저널, 시작 응답에 커널 프로세스 `instance_id`), `/executor/resource-status`, `/executor/kernel-usage`, `/executor/storage/...`. 확장 소스는 `deploy/jupyter/extension/`. 확장과 Executor는 함께 버전을 관리한다. 새 필드는 "없으면 예전처럼" 동작하게 만드는 것이 원칙이지만, 커널 예약과 `instance_id`는 필수라서 확장을 먼저 모든 Target에 배포해야 한다(04 문서 4.2).
 
 ---
 
@@ -280,7 +279,7 @@ Executor 쪽 계약은 `src/executor_service/domain/runtime.py`의 `RuntimeDrive
 | 확장성(HPA) | 무상태 Pod, DB로만 조율. Pod당 동시 실행 상한(20)으로 백로그를 여러 Pod에 나눔. 용량이 찼을 때 claim을 시도하지 않아 헛 CPU가 HPA를 부풀리지 않음. 주기 작업은 Pod 수가 늘어도 클러스터에서 한 번 |
 | 가용성 | 스케일 인·롤링 업데이트에 실행 인계, 크래시는 lease 만료 후 회수(최대 약 75초 정지). Worker 루프가 죽으면 liveness로 재시작. Redis 장애는 이벤트 지연만 |
 | 일관성 | 상태 원본 DB 하나, 전이 표 하나, fencing으로 늦은 쓰기 차단, 이벤트는 상태와 같은 트랜잭션, 결과 파일 불변 |
-| 정확히 한 번 실행 | 저널 요청 ID로 코드는 한 번만 보냄. 인계는 재생. 성공한 코드는 재실행하지 않음 |
+| 정확히 한 번 실행 | 저널 요청 ID로 코드는 한 번만 보냄. 인계는 재생. 성공한 코드는 재실행하지 않음. 커널이 재시작돼 상태를 잃었으면 다음 Step을 보내지 않고 실패시킴(`instance_id` 검사). 저널 종료는 fsync·rename이 끝난 종료 파일만 인정 |
 | 보안 | API 키 해시 보관, 테넌트·사용자 소유 검사, 관리 API admin 전용, 커널은 사용자 UID로 실행(다른 사용자 파일 접근 불가), 파일 접근은 `O_NOFOLLOW`, 공유 PV 경로 안전 검사, 운영망에서 문서·MCP 끔, 요청 본문 상한(30 MiB) |
 | 성능 | 원격 I/O 중 DB 연결 미보유, fsync 최소화(Operation 스냅샷 1회, Step 봉인 1회), 노트북 반영은 Operation마다 1회, Jupyter 클라이언트 재사용, 상태 조회 롱폴 |
 | 관측성 | 표준 로그, Runtime 실패 구조화 로그, 실행별 진단·이벤트·시도 이력 API, `/workerz`, 이벤트 스트림 진단 API. 메트릭 엔드포인트는 없음 |
@@ -295,7 +294,7 @@ Executor 쪽 계약은 `src/executor_service/domain/runtime.py`의 `RuntimeDrive
 
 | 항목 | 내용 |
 |---|---|
-| Jupyter 서버 재시작 | 실행 저널이 컨테이너 임시 경로라 사라진다. 실행 중 Step은 `LOST`로 실패한다(의도) |
+| Jupyter 서버 재시작 | 실행 저널이 컨테이너 임시 경로라 사라진다. 실행 중 Step은 `LOST`로 실패한다(의도). 종료 파일을 쓰지 못한 저널도 재시작 후 `LOST`로 본다 |
 | MULTI 커널 소실 | 커널 상태를 재현하지 않는다. 실행이 실패한다(`docs/deferred-decisions.md` DD-005) |
 | 호출자 신뢰 | `X-User-Id`, `X-Tenant-Id`는 relay 키를 가진 호출자가 정한다 |
 | 메모리 격리 | 커널별 메모리 상한은 없다. 배정 가능 메모리 계산으로 컨테이너 OOM 가능성을 줄일 뿐이다 |
