@@ -6,13 +6,12 @@ Outputs go to docs/deliverables/. Do not edit them by hand; change the models
 (and column_descriptions.py) and run this again.
 """
 
+import subprocess
 from pathlib import Path
 
+import table_book
 from column_descriptions import AUDIT, COMMON, DESC, TABLES
 from drawio import Diagram
-from openpyxl import Workbook
-from openpyxl.styles import Font
-from sheets import lay_out, write_grid
 from sqlalchemy import (
     CheckConstraint,
     ForeignKeyConstraint,
@@ -234,88 +233,29 @@ def constraint_rows(table: Table) -> list[list[str]]:
 
 
 def table_workbook(tables: dict[str, Table], revision: str) -> None:
-    book = Workbook()
-    summary = book.active
-    summary.title = "테이블 목록"
-    summary["A1"] = "Executor Table 정의서"
-    summary["A1"].font = Font(bold=True, size=14)
-    summary["A2"] = (
-        f"DBMS: PostgreSQL / 스키마 리비전(Alembic): {revision} / Vector DB: 사용하지 않음"
-    )
-    ordered = [name for name in TABLES if name in tables]
-    write_grid(
-        summary,
-        4,
+    """The submitted workbook, in the batch service's Table 정의서 layout."""
+    base = subprocess.run(
         [
-            "No",
-            "테이블 ID",
-            "테이블명",
-            "업무 영역",
-            "1건이 뜻하는 것",
-            "컬럼 수",
-            "정리 정책",
+            "git",
+            "log",
+            "-1",
+            "--format=executor main %h (%ad)",
+            "--date=short",
         ],
-        [
-            [
-                i,
-                name,
-                *TABLES[name][:3],
-                len(tables[name].columns),
-                TABLES[name][3],
-            ]
-            for i, name in enumerate(ordered, start=1)
-        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    table_book.build(
+        OUT / "dist" / "06-Table-정의서.xlsx",
+        tables,
+        revision,
+        base,
+        LOOSE_REFERENCES,
+        OTHER_STORES,
+        describe,
+        sql_type,
     )
-    lay_out(summary, (5, 30, 18, 12, 44, 8, 16))
-    for name in ordered:
-        table = tables[name]
-        sheet = book.create_sheet(name[:31])
-        sheet["A1"] = f"{name} ({TABLES[name][0]})"
-        sheet["A1"].font = Font(bold=True, size=13)
-        sheet["A2"] = (
-            f"{TABLES[name][1]} 영역. {TABLES[name][2]}. 정리 정책: {TABLES[name][3]}"
-        )
-        after = write_grid(
-            sheet,
-            4,
-            ["No", "컬럼 ID", "타입", "NULL", "키", "기본값", "설명"],
-            [
-                [
-                    i,
-                    c.name,
-                    sql_type(c),
-                    "Y" if c.nullable else "N",
-                    key_marks(table, c),
-                    default(c),
-                    describe(table, c),
-                ]
-                for i, c in enumerate(table.columns, start=1)
-            ],
-        )
-        write_grid(
-            sheet,
-            after,
-            ["No", "제약·인덱스 이름", "종류", "", "", "컬럼", "내용"],
-            [
-                [i, name_, kind, "", "", columns, detail]
-                for i, (kind, name_, columns, detail) in enumerate(
-                    constraint_rows(table), start=1
-                )
-            ],
-        )
-        lay_out(sheet, (5, 44, 24, 6, 8, 30, 70))
-    other = book.create_sheet("부록 RDB 외 저장소")
-    other["A1"] = "RDB 밖에 있지만 DB 행이 가리키거나 서비스가 주고받는 데이터"
-    other["A1"].font = Font(bold=True, size=13)
-    other["A2"] = "Vector DB는 사용하지 않는다."
-    write_grid(
-        other,
-        4,
-        ["No", "저장소", "위치 · 필드", "타입", "", "", "설명"],
-        [[i, *row] for i, row in enumerate(OTHER_STORES, start=1)],
-    )
-    lay_out(other, (5, 22, 76, 14, 3, 3, 70))
-    book.save(OUT / "dist" / "06-Table-정의서.xlsx")
 
 
 def cell(value: object) -> str:
