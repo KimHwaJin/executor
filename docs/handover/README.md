@@ -1,7 +1,7 @@
 # Executor 인수인계서
 
-기준: 저장소 `kimhwajin/executor` `main` `c30ed34` (2026-12-06, PR 48 머지 직후), 스키마 리비전 `0019`
-열린 PR: PR 49(커널 프로세스 연속성 검사 등, 리비전 `0020`·`0021`). 문서 곳곳에 `PR 49`로 머지 후 바뀌는 점을 적었다.
+기준: 저장소 `kimhwajin/executor` `main` `0bfccb6` (2026-12-15, PR 49 머지 후), 스키마 리비전 `0021`
+열린 PR: 없음.
 
 파일 경로는 모두 저장소 루트 기준 전체 경로다(이름만 있는 `config.yml` 등은 루트 파일). 공유 폴더 문서는 공유 폴더 기준 경로로 적는다.
 
@@ -57,7 +57,7 @@ flowchart LR
 | PostgreSQL | 유일한 상태 원본. Worker 사이 조율(lease, 행 잠금)도 여기서 한다 | 서비스 전체 중단. readiness 실패 |
 | Redis | 실행 이벤트 전달 전용. 테넌트별 Stream `executor.events.<tenant>` | 이벤트만 지연. Outbox에 쌓였다가 복구 후 순서대로 발행 |
 | 공유 PV (`STORAGE_ROOT`) | 소스 스냅샷, Step 결과(manifest, 출력). Agent·Batch와 같은 경로로 마운트 | 제출과 Step 마감 실패 |
-| Jupyter Runtime Target | 커널 실행. Executor 전용 확장이 필수 | 해당 Target만 OFFLINE, 다른 Target으로 배정 |
+| Jupyter Runtime Target | 커널 실행. Executor 전용 확장(`deploy/jupyter/extension/`, 커널 예약 API 포함)이 필수 | 해당 Target만 OFFLINE, 다른 Target으로 배정 |
 | Jupyter PV | 커널 작업공간, 노트북, Artifact. 공유 PV와 별개 저장소 | 노트북·Artifact 조회 실패 |
 
 Executor는 여러 Pod로 떠도 서로 직접 통신하지 않는다. 모든 조율은 PostgreSQL 행(lease, fencing token, `SKIP LOCKED`)으로 한다. 그래서 Pod 수가 바뀌어도 설정 변경 없이 동작한다.
@@ -70,8 +70,8 @@ Python 3.12, FastAPI + Uvicorn, SQLAlchemy 2 (async, psycopg 3), Alembic, redis-
 
 | 위치 | 내용 |
 |---|---|
-| `src/executor_service/` | 서비스 코드 (205개 파일, 약 33,900줄) |
-| `migrations/versions/` | Alembic 리비전 `0001`~`0019` |
+| `src/executor_service/` | 서비스 코드 (205개 파일, 약 34,400줄) |
+| `migrations/versions/` | Alembic 리비전 `0001`~`0021` |
 | `docs/`, `dev_docs/` | 주제별 상세 문서(영문 위주). 이 묶음과 다르면 코드와 이 묶음이 기준 |
 | `config.yml`, `config.{dev,stg,prd}.yml` | 설정. 이미지에 함께 들어간다 |
 | `config.example.yml` | 모든 설정 키와 기본값, 한국어 설명. 서비스는 읽지 않는다 |
@@ -105,15 +105,15 @@ Python 3.12, FastAPI + Uvicorn, SQLAlchemy 2 (async, psycopg 3), Alembic, redis-
 | 관측 | Step별 커널 최대 메모리·CPU 기록(0017), 실행·Target 커널 사용량 API |
 | 안정성 | Worker 루프가 죽으면 `/healthz` 503으로 재시작, 시작 전 Target 실패 시 재대기(최대 2회), 용량이 없으면 claim 시도 안 함, lease를 잃은 작업 즉시 중단 |
 | 운영 | 실행 데이터 purge API(0019), 실행 무관 Artifact 목록, 고아 커널 조회·삭제, MULTI 대기 감사 상한 제거 |
+| 커널 연속성 (PR 49) | 커널 예약 후 시작, 커널이 확실히 안 떴을 때만 재대기, 같은 커널 프로세스에서만 이어 실행(`instance_id`, 0020), 저널 종료 파일 `<id>.end` |
+| 운영 보강 (PR 49) | 취소 동시 처리 상한(`EXECUTION_WORKER_MAX_CANCELLATIONS`), purge 재시도 순서(`purge_retry_at`)와 Stream 정리 테넌트(0021), purge된 Artifact 복구, 멱등 경합 시 스냅샷 정리, probe 세대 검사, `scripts/process_cpu_probe.py` |
 | 코드 정리 | 러너·claim·MCP 등록 함수 분리, 드라이버 생성 일원화, `docs/code-map.md`·`docs/README.md` 추가 |
 
 전체 이력은 공유 폴더 `notes/2026-12-06-작업이력.md`와 저장소 `git log`.
 
 ### 6.2 진행 중
 
-| 항목 | 상태 | 문서 영향 |
-|---|---|---|
-| PR 49: 커널 프로세스 연속성(`instance_id`), 저널 실패 시 대기자 해제, purge된 Artifact 복구, 멱등 경합 시 스냅샷 정리 | 열림 | 머지되면 기대 리비전 `0021`, 02 문서 부록 재생성, 01 문서의 `PR 49` 표시 정리 |
+열린 PR은 없다. PR 49는 2026-12-15 이전에 머지되어 기대 리비전이 `0021`이 되었고, 이 묶음은 그 기준으로 고쳤다. **배포 순서 주의:** 커널 예약 API가 있는 Jupyter 이미지를 모든 Target에 먼저 올린 뒤 Executor를 배포한다([03 문서](03-운영자-가이드.md) 6.5).
 
 ### 6.3 알려진 한계 (운영 전 결정 필요)
 

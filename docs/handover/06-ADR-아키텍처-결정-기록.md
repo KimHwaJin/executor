@@ -1,6 +1,6 @@
 # 06. ADR: Executor 아키텍처 결정 기록
 
-기준: `main` `c30ed34` (2026-12-06). 설계 전체 그림은 [05. SDD](05-SDD-소프트웨어-설계서.md), 코드 위치는 [01. 소스코드 설명서](01-소스코드-설명서.md).
+기준: `main` `0bfccb6` (2026-12-15). 설계 전체 그림은 [05. SDD](05-SDD-소프트웨어-설계서.md), 코드 위치는 [01. 소스코드 설명서](01-소스코드-설명서.md).
 
 파일 경로는 모두 저장소 루트 기준 전체 경로다(이름만 있는 `config.yml` 등은 루트 파일). 공유 폴더 문서는 공유 폴더 기준 경로로 적는다.
 
@@ -189,7 +189,7 @@
 
 **검토한 대안.** 실패 후 재실행(부작용 있는 코드가 두 번 돔), Executor 쪽 영구 출력 버퍼(Pod가 사라지면 같이 사라짐).
 
-**결과.** 스케일 인·롤링 업데이트에도 사용자 코드가 끊기지 않는다. 대신 Executor와 Jupyter 확장이 하나의 프로토콜로 묶여 함께 배포해야 한다. PR 49가 "같은 커널 프로세스에서만 이어 실행" 검사(`instance_id`)를 더한다.
+**결과.** 스케일 인·롤링 업데이트에도 사용자 코드가 끊기지 않는다. 대신 Executor와 Jupyter 확장이 하나의 프로토콜로 묶여 함께 배포해야 한다. PR 49(머지됨)로 세 가지가 더해졌다. 커널은 예약(`POST /executor/kernel-reservations`) 후 시작하므로 확실히 안 뜬 경우만 재대기한다. 첫 Step의 커널 프로세스(`executions.runtime_instance_id`)에서만 다음 Step을 이어 실행하고, 커널이 바뀌었으면 `409 kernel_instance_changed` → `RUNTIME_SESSION_LOST`로 실패한다. 저널 종료는 fsync한 별도 파일 `<id>.end`로 남기며 기록에 실패하면 `LOST`다. 그래서 확장을 모든 Target에 먼저 배포해야 한다.
 
 **근거.** 공유 폴더 `executor-review/reconnect-design.md`, `executor-review/reconnect-side-effects.md`, Jupyter 확장의 실행 저널, `src/executor_service/infrastructure/execution_worker/handover.py`.
 
