@@ -295,7 +295,7 @@ COMMON = {
     "notebook_projected_at": "노트북 반영 시각",
 }
 
-# table -> (한글명, 업무 영역, 1건이 뜻하는 것, 정리 정책)
+# table -> (한글명, 업무 영역, 1건이 뜻하는 것, 정리 정책), in area order
 TABLES = {
     "executions": ("실행", "실행 요청", "호출자의 실행 요청 1건", "없음"),
     "execution_operations": (
@@ -365,6 +365,12 @@ TABLES = {
         "Redis 발행 대기·완료 1건",
         "발행 후 7일",
     ),
+    "purged_stream_tenants": (
+        "Stream 정리 테넌트",
+        "이벤트",
+        "Execution이 모두 purge된 테넌트(Stream 정리용)",
+        "없음",
+    ),
     "runtime_targets": (
         "Runtime Target",
         "Runtime",
@@ -376,6 +382,12 @@ TABLES = {
         "Runtime",
         "삭제된 Target의 흔적",
         "없음",
+    ),
+    "runtime_user_ids": (
+        "Runtime 사용자 번호",
+        "Runtime",
+        "테넌트 사용자 1명의 Runtime OS UID 번호",
+        "없음(불변)",
     ),
     "executor_maintenance": (
         "접수 상태",
@@ -395,18 +407,6 @@ TABLES = {
         "운영",
         "주기 작업 단일 실행 표시(작업 종류당 1행)",
         "-",
-    ),
-    "purged_stream_tenants": (
-        "Stream 정리 테넌트",
-        "이벤트",
-        "Execution이 모두 purge된 테넌트(Stream 정리용)",
-        "없음",
-    ),
-    "runtime_user_ids": (
-        "Runtime 사용자 번호",
-        "Runtime",
-        "테넌트 사용자 1명의 Runtime OS UID 번호",
-        "없음(불변)",
     ),
     "command_receipts": (
         "명령 영수증",

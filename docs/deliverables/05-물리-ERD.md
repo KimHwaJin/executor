@@ -132,14 +132,14 @@ erDiagram
     execution_event_sequences
     execution_events
     outbox_events
+    purged_stream_tenants
     runtime_targets
     runtime_target_purges
+    runtime_user_ids
     executor_maintenance
     maintenance_runs
     maintenance_run_targets
     event_retention_lease
-    purged_stream_tenants
-    runtime_user_ids
     command_receipts
     execution_attempts |o--o{ execution_operations : execution_attempt_id
     executions ||--o{ execution_operations : execution_id
@@ -453,6 +453,9 @@ erDiagram
         TIMESTAMPTZ published_at
         VARCHAR(500) last_error
     }
+    purged_stream_tenants {
+        VARCHAR(64) tenant_id PK "NN"
+    }
     runtime_targets {
         UUID id PK "NN"
         UUID probe_generation
@@ -504,6 +507,12 @@ erDiagram
         VARCHAR(255) updated_by
         TIMESTAMPTZ created_at "NN"
         TIMESTAMPTZ updated_at "NN"
+    }
+    runtime_user_ids {
+        INTEGER id PK "NN"
+        VARCHAR(64) tenant_id UK "NN"
+        VARCHAR(255) user_id UK "NN"
+        TIMESTAMPTZ created_at "NN"
     }
     executor_maintenance {
         VARCHAR(32) singleton_key PK "NN"
@@ -561,15 +570,6 @@ erDiagram
         VARCHAR(1000) last_error
         TIMESTAMPTZ created_at "NN"
         TIMESTAMPTZ updated_at "NN"
-    }
-    purged_stream_tenants {
-        VARCHAR(64) tenant_id PK "NN"
-    }
-    runtime_user_ids {
-        INTEGER id PK "NN"
-        VARCHAR(64) tenant_id UK "NN"
-        VARCHAR(255) user_id UK "NN"
-        TIMESTAMPTZ created_at "NN"
     }
     command_receipts {
         UUID id PK "NN"
@@ -990,7 +990,15 @@ erDiagram
 | 16 | `published_at` | TIMESTAMPTZ | Y |  |  | 발행 시각 |
 | 17 | `last_error` | VARCHAR(500) | Y |  |  | 마지막 발행 오류 |
 
-#### 7.4.14 runtime_targets (Runtime Target)
+#### 7.4.14 purged_stream_tenants (Stream 정리 테넌트)
+
+이벤트 영역. Execution이 모두 purge된 테넌트(Stream 정리용).
+
+| No | 컬럼 | 타입 | NULL | 키 | 참조 | 설명 |
+|---|---|---|---|---|---|---|
+| 1 | `tenant_id` | VARCHAR(64) | N | PK |  | Execution이 모두 purge된 테넌트. 이벤트 Stream 보존 정리 대상으로 남긴다 |
+
+#### 7.4.15 runtime_targets (Runtime Target)
 
 Runtime 영역. 등록된 Jupyter 서버.
 
@@ -1033,7 +1041,7 @@ Runtime 영역. 등록된 Jupyter 서버.
 | 35 | `created_at` | TIMESTAMPTZ | N |  |  | 생성 시각 |
 | 36 | `updated_at` | TIMESTAMPTZ | N |  |  | 마지막 변경 시각 |
 
-#### 7.4.15 runtime_target_purges (삭제된 Target)
+#### 7.4.16 runtime_target_purges (삭제된 Target)
 
 Runtime 영역. 삭제된 Target의 흔적.
 
@@ -1052,7 +1060,18 @@ Runtime 영역. 삭제된 Target의 흔적.
 | 11 | `created_at` | TIMESTAMPTZ | N |  |  | 생성 시각 |
 | 12 | `updated_at` | TIMESTAMPTZ | N |  |  | 마지막 변경 시각 |
 
-#### 7.4.16 executor_maintenance (접수 상태)
+#### 7.4.17 runtime_user_ids (Runtime 사용자 번호)
+
+Runtime 영역. 테넌트 사용자 1명의 Runtime OS UID 번호.
+
+| No | 컬럼 | 타입 | NULL | 키 | 참조 | 설명 |
+|---|---|---|---|---|---|---|
+| 1 | `id` | INTEGER | N | PK |  | 번호. Runtime OS UID = 100000 + id |
+| 2 | `tenant_id` | VARCHAR(64) | N | UK |  | 테넌트 |
+| 3 | `user_id` | VARCHAR(255) | N | UK |  | 요청 사용자(X-User-Id) |
+| 4 | `created_at` | TIMESTAMPTZ | N |  |  | 생성 시각 |
+
+#### 7.4.18 executor_maintenance (접수 상태)
 
 운영 영역. 전체 접수 상태(항상 1행).
 
@@ -1068,7 +1087,7 @@ Runtime 영역. 삭제된 Target의 흔적.
 | 8 | `created_at` | TIMESTAMPTZ | N |  |  | 생성 시각 |
 | 9 | `updated_at` | TIMESTAMPTZ | N |  |  | 마지막 변경 시각 |
 
-#### 7.4.17 maintenance_runs (일괄 중지)
+#### 7.4.19 maintenance_runs (일괄 중지)
 
 운영 영역. 실행 일괄 중지 요청.
 
@@ -1093,7 +1112,7 @@ Runtime 영역. 삭제된 Target의 흔적.
 | 17 | `started_at` | TIMESTAMPTZ | Y |  |  | 시작 |
 | 18 | `finished_at` | TIMESTAMPTZ | Y |  |  | 종료 |
 
-#### 7.4.18 maintenance_run_targets (일괄 중지 대상)
+#### 7.4.20 maintenance_run_targets (일괄 중지 대상)
 
 운영 영역. 일괄 중지 대상 실행.
 
@@ -1114,7 +1133,7 @@ Runtime 영역. 삭제된 Target의 흔적.
 | 13 | `created_at` | TIMESTAMPTZ | N |  |  | 생성 시각 |
 | 14 | `updated_at` | TIMESTAMPTZ | N |  |  | 마지막 변경 시각 |
 
-#### 7.4.19 event_retention_lease (주기 작업 lease)
+#### 7.4.21 event_retention_lease (주기 작업 lease)
 
 운영 영역. 주기 작업 단일 실행 표시(작업 종류당 1행).
 
@@ -1128,25 +1147,6 @@ Runtime 영역. 삭제된 Target의 흔적.
 | 6 | `last_error` | VARCHAR(1000) | Y |  |  | 마지막 오류 |
 | 7 | `created_at` | TIMESTAMPTZ | N |  |  | 생성 시각 |
 | 8 | `updated_at` | TIMESTAMPTZ | N |  |  | 마지막 변경 시각 |
-
-#### 7.4.20 purged_stream_tenants (Stream 정리 테넌트)
-
-이벤트 영역. Execution이 모두 purge된 테넌트(Stream 정리용).
-
-| No | 컬럼 | 타입 | NULL | 키 | 참조 | 설명 |
-|---|---|---|---|---|---|---|
-| 1 | `tenant_id` | VARCHAR(64) | N | PK |  | Execution이 모두 purge된 테넌트. 이벤트 Stream 보존 정리 대상으로 남긴다 |
-
-#### 7.4.21 runtime_user_ids (Runtime 사용자 번호)
-
-Runtime 영역. 테넌트 사용자 1명의 Runtime OS UID 번호.
-
-| No | 컬럼 | 타입 | NULL | 키 | 참조 | 설명 |
-|---|---|---|---|---|---|---|
-| 1 | `id` | INTEGER | N | PK |  | 번호. Runtime OS UID = 100000 + id |
-| 2 | `tenant_id` | VARCHAR(64) | N | UK |  | 테넌트 |
-| 3 | `user_id` | VARCHAR(255) | N | UK |  | 요청 사용자(X-User-Id) |
-| 4 | `created_at` | TIMESTAMPTZ | N |  |  | 생성 시각 |
 
 #### 7.4.22 command_receipts (명령 영수증)
 
