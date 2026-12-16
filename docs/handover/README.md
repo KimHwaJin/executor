@@ -89,7 +89,7 @@ Python 3.12, FastAPI + Uvicorn, SQLAlchemy 2 (async, psycopg 3), Alembic, redis-
 
 ## 6. 현재 상태와 남은 일
 
-### 6.1 11/22 이후 바뀐 것 (요약)
+### 6.1 최근 바뀐 것 (요약)
 
 | 영역 | 변경 |
 |---|---|
