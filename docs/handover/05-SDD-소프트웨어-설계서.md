@@ -6,7 +6,7 @@
 | 기준 | 스키마 리비전 `0021` |
 | 관련 문서 | [01 소스코드 설명서](01-소스코드-설명서.md), [02 DB 설계서](02-DB-설계서.md), [03 운영자 가이드](03-운영자-가이드.md), [04 유지보수 가이드](04-유지보수-가이드.md) |
 
-파일 경로는 모두 저장소 루트 기준 전체 경로다(이름만 있는 `config.yml` 등은 루트 파일). 공유 폴더 문서는 공유 폴더 기준 경로로 적는다.
+파일 경로는 모두 저장소 루트 기준 전체 경로다(이름만 있는 `config.yml` 등은 루트 파일).
 
 이 문서는 "무엇을, 왜 이런 구조로 만들었나"를 한곳에 모은 설계서다. 파일 단위 설명은 01, 테이블 단위는 02에 있고 여기서는 겹치지 않게 연결만 한다.
 
@@ -31,7 +31,7 @@ Executor는 호출자(Agent, Batch)가 보낸 Python 코드 묶음을 Jupyter �
 
 ### 1.3 용어
 
-용어집은 저장소 `docs/code-map.md`와 같다. 이 문서에서 자주 쓰는 것만 적는다.
+이 문서에서 자주 쓰는 것만 적는다.
 
 | 용어 | 뜻 |
 |---|---|
@@ -66,11 +66,11 @@ flowchart LR
 
 | 외부 요소 | 관계 | 계약 |
 |---|---|---|
-| gaia-api-service | 주 호출자. 실행 제출, 결과 조회, 이벤트 구독 | `dev_docs/executor-api.md`, `dev_docs/executor-events.md` |
+| gaia-api-service | 주 호출자. 실행 제출, 결과 조회, 이벤트 구독 | 6.1 REST, 6.4 이벤트 |
 | batch | 배치 실행 제출(BATCH 풀) | 같음 |
 | PostgreSQL | 유일한 상태 원본이자 Pod 간 조율 수단 | 02 문서 |
-| Redis | 이벤트 전달 전용. 테넌트별 Stream | `dev_docs/executor-events.md` |
-| 공유 PV | Agent·Executor가 같은 경로로 마운트. 입력 파일과 결과 파일 | `docs/shared-pv-path-contract.md`, `dev_docs/step-result-manifest.md` |
+| Redis | 이벤트 전달 전용. 테넌트별 Stream | 6.4 이벤트 |
+| 공유 PV | Agent·Executor가 같은 경로로 마운트. 입력 파일과 결과 파일 | 02 문서 6장 |
 | Jupyter Runtime Target | 커널 실행. Executor 전용 확장 필수 | `src/executor_service/domain/runtime.py` |
 
 ---
@@ -219,8 +219,6 @@ ERD와 테이블 정의는 [02 문서](02-DB-설계서.md).
 | Jupyter 장애 | 커널이 확실히 시작되지 않았으면(예약 만료, 연결 실패) QUEUED로 되돌리고 Target OFFLINE(최대 2회), 실행 중이거나 커널이 재시작됐으면 RUNTIME_SESSION_LOST. probe 복구 시 ACTIVE | 01 문서 4.2 |
 | 이벤트 발행 | 상태 변경 트랜잭션에 이벤트+Outbox → 발행기가 순서대로 XADD → PUBLISHED | 01 문서 4.3 |
 
-흐름도 그림은 공유 폴더 `executor-deliverables/diagrams/03-흐름-*.drawio`(제출, Worker 실행, MULTI, 취소, 인계, 이벤트).
-
 ---
 
 ## 6. 인터페이스 설계
@@ -238,8 +236,6 @@ ERD와 테이블 정의는 [02 문서](02-DB-설계서.md).
 | 이벤트 진단 | `GET /event-streams[/{tenant}[/entries|/groups/{group}/pending]]` | admin |
 | 상태 | `/healthz`, `/readyz`(공개), `/workerz`(admin) | |
 
-전체 계약은 `dev_docs/api-reference/`와 OpenAPI(`dev_docs/api-reference/openapi.json`).
-
 ### 6.2 인증과 식별
 
 | 헤더 | 의미 |
@@ -254,15 +250,15 @@ ERD와 테이블 정의는 [02 문서](02-DB-설계서.md).
 
 ### 6.3 MCP
 
-`/mcp`(Streamable HTTP, stateless). 도구 31개, REST와 같은 유스케이스·계약을 쓴다. 운영(stg·prd)에서는 꺼져 있고 개발·검증용이다. 목록은 `dev_docs/api-reference/04-mcp.md`.
+`/mcp`(Streamable HTTP, stateless). 도구 31개, REST와 같은 유스케이스·계약을 쓴다. 운영(stg·prd)에서는 꺼져 있고 개발·검증용이다.
 
 ### 6.4 이벤트
 
-Redis Stream `executor.events.{tenant}`, 봉투 필드 `event_id`, `event_type`, `schema_version`("1.0"), `execution_id`, `event_sequence`, `payload`, `occurred_at`, `tenant_id`. 이벤트 8종과 payload는 `src/executor_service/infrastructure/events.py`, 소비자 안내는 `dev_docs/executor-events.md`. 보장: 실행 단위 순서, at-least-once.
+Redis Stream `executor.events.{tenant}`, 봉투 필드 `event_id`, `event_type`, `schema_version`("1.0"), `execution_id`, `event_sequence`, `payload`, `occurred_at`, `tenant_id`. 이벤트 8종과 payload는 `src/executor_service/infrastructure/events.py`. 보장: 실행 단위 순서, at-least-once.
 
 ### 6.5 오류 형식
 
-`{"error": {"code", "message", "details"}}`. `code`는 대문자 snake_case이고 호출자는 이것으로만 분기한다. 코드 목록은 `src/executor_service/domain/errors.py`, 문서는 `dev_docs/errors.md`. DB 연결 문제는 `503 DATABASE_UNAVAILABLE`(재시도 가능), 그 외 예기치 못한 오류는 `500 INTERNAL_ERROR`.
+`{"error": {"code", "message", "details"}}`. `code`는 대문자 snake_case이고 호출자는 이것으로만 분기한다. 코드 목록은 `src/executor_service/domain/errors.py`. DB 연결 문제는 `503 DATABASE_UNAVAILABLE`(재시도 가능), 그 외 예기치 못한 오류는 `500 INTERNAL_ERROR`.
 
 ### 6.6 Runtime 계약 (Executor ↔ Jupyter 확장)
 
@@ -293,7 +289,7 @@ Executor 쪽 계약은 `src/executor_service/domain/runtime.py`의 `RuntimeDrive
 | 항목 | 내용 |
 |---|---|
 | Jupyter 서버 재시작 | 실행 저널이 컨테이너 임시 경로라 사라진다. 실행 중 Step은 `LOST`로 실패한다(의도). 종료 파일을 쓰지 못한 저널도 재시작 후 `LOST`로 본다 |
-| MULTI 커널 소실 | 커널 상태를 재현하지 않는다. 실행이 실패한다(`docs/deferred-decisions.md` DD-005) |
+| MULTI 커널 소실 | 커널 상태를 재현하지 않는다. 실행이 실패한다 |
 | 호출자 신뢰 | `X-User-Id`, `X-Tenant-Id`는 relay 키를 가진 호출자가 정한다 |
 | 메모리 격리 | 커널별 메모리 상한은 없다. 배정 가능 메모리 계산으로 컨테이너 OOM 가능성을 줄일 뿐이다 |
 | 데이터 보존 | 자동 purge 정책이 없다 |
