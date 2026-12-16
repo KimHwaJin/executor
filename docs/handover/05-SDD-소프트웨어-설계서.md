@@ -4,11 +4,11 @@
 |---|---|
 | 대상 | Executor 서비스 |
 | 기준 | 스키마 리비전 `0021` |
-| 관련 문서 | [01 소스코드 설명서](01-소스코드-설명서.md), [02 DB 설계서](02-DB-설계서.md), [03 운영자 가이드](03-운영자-가이드.md), [04 유지보수 가이드](04-유지보수-가이드.md), [06 ADR](06-ADR-아키텍처-결정-기록.md) |
+| 관련 문서 | [01 소스코드 설명서](01-소스코드-설명서.md), [02 DB 설계서](02-DB-설계서.md), [03 운영자 가이드](03-운영자-가이드.md), [04 유지보수 가이드](04-유지보수-가이드.md) |
 
 파일 경로는 모두 저장소 루트 기준 전체 경로다(이름만 있는 `config.yml` 등은 루트 파일). 공유 폴더 문서는 공유 폴더 기준 경로로 적는다.
 
-이 문서는 "무엇을, 왜 이런 구조로 만들었나"를 한곳에 모은 설계서다. 파일 단위 설명은 01, 테이블 단위는 02, 결정의 근거와 대안은 06에 있고 여기서는 겹치지 않게 연결만 한다.
+이 문서는 "무엇을, 왜 이런 구조로 만들었나"를 한곳에 모은 설계서다. 파일 단위 설명은 01, 테이블 단위는 02에 있고 여기서는 겹치지 않게 연결만 한다.
 
 ---
 
@@ -97,10 +97,10 @@ flowchart LR
 | ID | 요구·제약 | 설계 대응 |
 |---|---|---|
 | N-1 | **내부 폐쇄망 SaaS k8s.** ConfigMap·Secret 없음, 외부 인터넷 없음 | 설정은 설정 파일로, 비밀은 해시·사내 AES 암호문, 의존성은 사내 Nexus |
-| N-2 | **멀티 컨테이너 불가**(사이드카, 별도 Worker 프로세스 불가) | API와 Worker를 한 프로세스 한 컨테이너에 둔다([ADR-007](06-ADR-아키텍처-결정-기록.md#adr-007)) |
-| N-3 | **CPU 기반 HPA 자동 적용.** Pod 수가 예고 없이 늘고 준다 | 무상태 Pod, DB로만 조율, 스케일 인 시 인계([ADR-004](06-ADR-아키텍처-결정-기록.md#adr-004), [ADR-009](06-ADR-아키텍처-결정-기록.md#adr-009)) |
-| N-4 | Pod가 죽어도 실행이 중복되거나 결과가 섞이면 안 된다 | lease + fencing token, 불변 결과 디렉터리([ADR-008](06-ADR-아키텍처-결정-기록.md#adr-008)) |
-| N-5 | 사용자 코드가 다른 사용자 파일을 읽으면 안 된다(보안 점검 지적) | 사용자별 커널 UID([ADR-013](06-ADR-아키텍처-결정-기록.md#adr-013)) |
+| N-2 | **멀티 컨테이너 불가**(사이드카, 별도 Worker 프로세스 불가) | API와 Worker를 한 프로세스 한 컨테이너에 둔다 |
+| N-3 | **CPU 기반 HPA 자동 적용.** Pod 수가 예고 없이 늘고 준다 | 무상태 Pod, DB로만 조율, 스케일 인 시 인계 |
+| N-4 | Pod가 죽어도 실행이 중복되거나 결과가 섞이면 안 된다 | lease + fencing token, 불변 결과 디렉터리 |
+| N-5 | 사용자 코드가 다른 사용자 파일을 읽으면 안 된다(보안 점검 지적) | 사용자별 커널 UID |
 | N-6 | 공용 PostgreSQL 연결 예산(max_connections 100) | Pod당 최대 15 연결, 원격 I/O 중 연결 미보유 |
 | N-7 | Redis 장애가 실행을 멈추면 안 된다 | Redis는 이벤트 전달만, readiness에서 제외 |
 | N-8 | 운영 API 문서·MCP는 운영망에서 끈다 | `DOCS_ENABLED`, `MCP_ENABLED` false |
@@ -302,15 +302,15 @@ Executor 쪽 계약은 `src/executor_service/domain/runtime.py`의 `RuntimeDrive
 
 ---
 
-## 9. 추적표 (요구 → 결정 → 코드)
+## 9. 추적표 (요구 → 코드)
 
-| 요구 | ADR | 핵심 코드 |
-|---|---|---|
-| N-2 단일 컨테이너 | ADR-007 | `src/executor_service/container.py`, `src/executor_service/infrastructure/execution_worker/worker.py` |
-| N-3 HPA | ADR-004, ADR-009, ADR-014 | `src/executor_service/infrastructure/execution_worker/work_admission.py`, `src/executor_service/infrastructure/cluster_passes.py`, `src/executor_service/infrastructure/execution_worker/worker.py stop` |
-| N-4 중복·혼입 방지 | ADR-008 | `src/executor_service/infrastructure/execution_leases.py`, `src/executor_service/infrastructure/execution_worker/claiming.py`, `src/executor_service/infrastructure/result_storage/paths.py` |
-| F-7 이벤트 | ADR-010 | `src/executor_service/infrastructure/execution_worker/event_writer/`, `src/executor_service/infrastructure/outbox.py` |
-| F-1, F-2 비동기·멱등 | ADR-001, ADR-011 | `src/executor_service/application/services/submission.py`, `src/executor_service/domain/fingerprints.py` |
-| N-5 사용자 격리 | ADR-013 | `src/executor_service/infrastructure/runtime_user_ids.py`, Jupyter 확장(커널 UID 실행, 기동 시 격리 검사) |
-| F-8 Runtime | ADR-006, ADR-012 | `src/executor_service/infrastructure/runtime_adapters.py`, `src/executor_service/infrastructure/runtime_target_selector.py` |
-| 저장소 분리 | ADR-002 | `src/executor_service/infrastructure/result_storage/`, `src/executor_service/infrastructure/runtime_storage.py` |
+| 요구 | 핵심 코드 |
+|---|---|
+| N-2 단일 컨테이너 | `src/executor_service/container.py`, `src/executor_service/infrastructure/execution_worker/worker.py` |
+| N-3 HPA | `src/executor_service/infrastructure/execution_worker/work_admission.py`, `src/executor_service/infrastructure/cluster_passes.py`, `src/executor_service/infrastructure/execution_worker/worker.py stop` |
+| N-4 중복·혼입 방지 | `src/executor_service/infrastructure/execution_leases.py`, `src/executor_service/infrastructure/execution_worker/claiming.py`, `src/executor_service/infrastructure/result_storage/paths.py` |
+| F-7 이벤트 | `src/executor_service/infrastructure/execution_worker/event_writer/`, `src/executor_service/infrastructure/outbox.py` |
+| F-1, F-2 비동기·멱등 | `src/executor_service/application/services/submission.py`, `src/executor_service/domain/fingerprints.py` |
+| N-5 사용자 격리 | `src/executor_service/infrastructure/runtime_user_ids.py`, Jupyter 확장(커널 UID 실행, 기동 시 격리 검사) |
+| F-8 Runtime | `src/executor_service/infrastructure/runtime_adapters.py`, `src/executor_service/infrastructure/runtime_target_selector.py` |
+| 저장소 분리 | `src/executor_service/infrastructure/result_storage/`, `src/executor_service/infrastructure/runtime_storage.py` |
