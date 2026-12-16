@@ -1,6 +1,6 @@
 # 06. ADR: Executor 아키텍처 결정 기록
 
-기준: `main` `0bfccb6` (2026-12-15). 설계 전체 그림은 [05. SDD](05-SDD-소프트웨어-설계서.md), 코드 위치는 [01. 소스코드 설명서](01-소스코드-설명서.md).
+기준: 스키마 리비전 `0021`. 설계 전체 그림은 [05. SDD](05-SDD-소프트웨어-설계서.md), 코드 위치는 [01. 소스코드 설명서](01-소스코드-설명서.md).
 
 파일 경로는 모두 저장소 루트 기준 전체 경로다(이름만 있는 `config.yml` 등은 루트 파일). 공유 폴더 문서는 공유 폴더 기준 경로로 적는다.
 
@@ -30,7 +30,7 @@
 | [ADR-013](#adr-013) | 사용자 격리는 커널을 사용자별 OS UID로 실행해 지킨다 | 채택 |
 | [ADR-014](#adr-014) | readiness는 DB 스키마와 Worker 수락만, liveness는 Worker 루프 생존을 본다 | 채택 |
 | [ADR-015](#adr-015) | 스키마는 확장 후 축소, 마이그레이션은 기동 시 한 Pod가 | 채택 |
-| [ADR-016](#adr-016) | 설정은 이미지에 넣고 비밀은 해시·암호문으로 둔다 | 채택 |
+| [ADR-016](#adr-016) | 설정은 파일로 두고 비밀은 해시·암호문으로 둔다 | 채택 |
 | [ADR-017](#adr-017) | 실행 데이터 삭제는 자동 보존이 아니라 운영자 purge로 한다 | 채택(정책은 유보) |
 | [ADR-018](#adr-018) | 오류 응답은 한 형식, 호출자는 `code`로만 분기한다 | 채택 |
 | [ADR-019](#adr-019) | Redis 최소 버전을 6.2로 올리고 `XTRIM MINID`로 보존한다 | 채택 |
@@ -71,7 +71,7 @@
 
 **검토한 대안.** 하나의 공용 볼륨(격리와 소유가 흐려짐), 출력 본문을 DB에 저장(DB 크기·연결 시간 증가).
 
-**결과.** 두 PV를 완전히 다른 스토리지로 분리해도 코드 변경이 없다. 같은 풀의 Jupyter 서버는 같은 Jupyter PV를, 모든 Executor 레플리카는 같은 공유 PV를 마운트해야 한다(배포 조건).
+**결과.** 두 PV를 완전히 다른 스토리지로 분리해도 코드 변경이 없다. 같은 풀의 Jupyter 서버는 같은 Jupyter PV를, 모든 Executor 레플리카는 같은 공유 PV를 마운트해야 한다.
 
 **근거.** 저장소 ADR-002, 공유 폴더 `executor-review/pv-separation-review.md`.
 
@@ -159,7 +159,7 @@
 
 - 상태: 채택
 
-**맥락.** Pod는 HPA, 롤링 업데이트, OOM으로 언제든 사라진다. 사라진 줄 알았던 Worker가 늦게 깨어나 결과를 쓰면 새 소유자의 결과와 섞인다.
+**맥락.** Pod는 HPA, Pod 교체, OOM으로 언제든 사라진다. 사라진 줄 알았던 Worker가 늦게 깨어나 결과를 쓰면 새 소유자의 결과와 섞인다.
 
 **결정.**
 - claim 때 `fencing_token`을 1 올리고 `lease_owner`, `lease_expires_at`(60초)을 기록한다. 15초마다 갱신한다.
@@ -179,7 +179,7 @@
 
 - 상태: 채택
 
-**맥락.** 예전에는 Executor Pod가 커널 WebSocket을 직접 열어 출력을 받았다. 그 Pod가 사라지면 출력과 완료 응답을 받을 주체가 없어 "실패 처리 후 커널 삭제"밖에 할 수 없었다. HPA 스케일 인과 롤링 업데이트마다 긴 실행이 죽는 구조였다.
+**맥락.** 예전에는 Executor Pod가 커널 WebSocket을 직접 열어 출력을 받았다. 그 Pod가 사라지면 출력과 완료 응답을 받을 주체가 없어 "실패 처리 후 커널 삭제"밖에 할 수 없었다. HPA 스케일 인과 Pod 교체마다 긴 실행이 죽는 구조였다.
 
 **결정.**
 - 코드 실행과 출력 보관의 주체를 Jupyter 서버(확장)로 옮긴다. Executor는 `POST /executor/kernels/{id}/executions`로 요청 ID와 코드를 보내고, 확장이 요청별 저널(JSONL: 헤더, 순번 붙은 메시지, 종료 줄)을 남긴다. 같은 요청 ID는 한 번만 실행된다.
@@ -189,7 +189,7 @@
 
 **검토한 대안.** 실패 후 재실행(부작용 있는 코드가 두 번 돔), Executor 쪽 영구 출력 버퍼(Pod가 사라지면 같이 사라짐).
 
-**결과.** 스케일 인·롤링 업데이트에도 사용자 코드가 끊기지 않는다. 대신 Executor와 Jupyter 확장이 하나의 프로토콜로 묶여 함께 배포해야 한다. PR 49(머지됨)로 세 가지가 더해졌다. 커널은 예약(`POST /executor/kernel-reservations`) 후 시작하므로 확실히 안 뜬 경우만 재대기한다. 첫 Step의 커널 프로세스(`executions.runtime_instance_id`)에서만 다음 Step을 이어 실행하고, 커널이 바뀌었으면 `409 kernel_instance_changed` → `RUNTIME_SESSION_LOST`로 실패한다. 저널 종료는 fsync한 별도 파일 `<id>.end`로 남기며 기록에 실패하면 `LOST`다. 그래서 확장을 모든 Target에 먼저 배포해야 한다.
+**결과.** 스케일 인·Pod 교체에도 사용자 코드가 끊기지 않는다. 대신 Executor와 Jupyter 확장이 하나의 프로토콜로 묶여 버전을 맞춰야 한다. 이후 세 가지가 더해졌다. 커널은 예약(`POST /executor/kernel-reservations`) 후 시작하므로 확실히 안 뜬 경우만 재대기한다. 첫 Step의 커널 프로세스(`executions.runtime_instance_id`)에서만 다음 Step을 이어 실행하고, 커널이 바뀌었으면 `409 kernel_instance_changed` → `RUNTIME_SESSION_LOST`로 실패한다. 저널 종료는 fsync한 별도 파일 `<id>.end`로 남기며 기록에 실패하면 `LOST`다. 그래서 이 기능이 없는 확장과는 함께 쓸 수 없다.
 
 **근거.** 공유 폴더 `executor-review/reconnect-design.md`, `executor-review/reconnect-side-effects.md`, Jupyter 확장의 실행 저널, `src/executor_service/infrastructure/execution_worker/handover.py`.
 
@@ -274,7 +274,7 @@
 **맥락.** 프로브가 너무 많은 것을 보면 일시적 부하나 외부 장애에 모든 Pod가 Service에서 빠지거나 재시작된다. 반대로 너무 적게 보면 "HTTP는 200인데 일을 안 하는" Pod가 남는다(Worker 루프만 죽은 경우).
 
 **결정.**
-- `/readyz`: ① 풀 밖 별도 연결로 2초 안에 `alembic_version` ≥ 기대 리비전 ② Worker가 claim을 받는 중. DB 풀 포화(부하)와 Redis 장애(이벤트 지연)는 넣지 않는다. 리비전은 "이상"으로 비교해 롤링 업데이트 중 구 Pod가 ready를 유지한다.
+- `/readyz`: ① 풀 밖 별도 연결로 2초 안에 `alembic_version` ≥ 기대 리비전 ② Worker가 claim을 받는 중. DB 풀 포화(부하)와 Redis 장애(이벤트 지연)는 넣지 않는다. 리비전은 "이상"으로 비교해 Pod 교체 중 구 Pod가 ready를 유지한다.
 - `/healthz`: Worker의 필수 백그라운드 루프가 하나라도 끝났으면 503. liveness가 Pod를 재시작하고, 실행은 인계된다. drain 중이거나 멈춘 Worker는 정상으로 본다.
 - `/workerz`: 운영자용 상세(admin 키).
 
@@ -287,28 +287,28 @@
 
 - 상태: 채택
 
-**맥락.** 배포는 RollingUpdate라 구·신 Pod가 같은 스키마를 함께 쓴다. 별도 마이그레이션 Job을 둘 수 있는지는 플랫폼에 달려 있다.
+**맥락.** Pod를 하나씩 바꾸는 동안 구·신 Pod가 같은 스키마를 함께 쓴다. 별도 마이그레이션 Job을 둘 수 있는지는 플랫폼에 달려 있다.
 
 **결정.**
 - `DB_AUTO_MIGRATE=true`면 기동 시 Alembic upgrade를 한다. PostgreSQL advisory lock으로 한 Pod만 실행하고 나머지는 기다린다.
-- 테이블, nullable 컬럼, 인덱스 추가는 언제든. 컬럼 삭제·이름 변경, NOT NULL 추가, 구 코드가 어길 제약은 코드가 그것을 안 쓰게 된 **다음 릴리스**에(expand, then contract). 피할 수 없으면 drain 후 `Recreate`.
+- 테이블, nullable 컬럼, 인덱스 추가는 언제든. 컬럼 삭제·이름 변경, NOT NULL 추가, 구 코드가 어길 제약은 코드가 그것을 안 쓰게 된 **다음 릴리스**에(expand, then contract). 피할 수 없으면 전체 접수 중단 후 모든 Pod를 한꺼번에 바꾼다.
 - 상태값은 PostgreSQL enum이 아니라 문자열 + CHECK. Runtime Target에는 FK를 걸지 않는다(삭제 후에도 이력 유지).
 - 리비전 번호는 4자리 연번, 앱은 `EXPECTED_SCHEMA_REVISION` 이상이면 ready.
 
-**결과.** 배포 파이프라인이 단순하고 무중단이다. 대신 컬럼 정리에 릴리스가 두 번 필요하다.
+**결과.** 별도 마이그레이션 단계가 없고 무중단이다. 대신 컬럼 정리에 릴리스가 두 번 필요하다.
 
 **근거.** `src/executor_service/infrastructure/db/migrations.py`, `docs/startup-migrations.md`.
 
 <a id="adr-016"></a>
-## ADR-016. 설정은 이미지에 넣고 비밀은 해시·암호문으로 둔다
+## ADR-016. 설정은 파일로 두고 비밀은 해시·암호문으로 둔다
 
 - 상태: 채택
 
 **맥락.** 플랫폼에 ConfigMap과 Secret이 없다.
 
-**결정.** `config.yml`(공통)과 `config.{APP_ENV}.yml`을 이미지에 넣고 `APP_ENV`로 고른다. 환경변수가 파일보다 우선한다. 호출자 API 키는 SHA-256만 둔다(교체 중 신·구 공존). Redis 비밀번호는 사내 AES 암호문, Runtime Target 토큰은 DB에 Fernet(`RUNTIME_CREDENTIAL_KEY`)으로 암호화해 둔다. 모든 키와 기본값은 `config.example.yml`에 설명하고 `src/executor_service/settings.py`와 맞춘다.
+**결정.** `config.yml`(공통)과 `config.{APP_ENV}.yml`을 서비스와 함께 두고 `APP_ENV`로 고른다. 환경변수가 파일보다 우선한다. 호출자 API 키는 SHA-256만 둔다(교체 중 신·구 공존). Redis 비밀번호는 사내 AES 암호문, Runtime Target 토큰은 DB에 Fernet(`RUNTIME_CREDENTIAL_KEY`)으로 암호화해 둔다. 모든 키와 기본값은 `config.example.yml`에 설명하고 `src/executor_service/settings.py`와 맞춘다.
 
-**결과.** 설정 변경도 이미지 재빌드·재배포다. `RUNTIME_CREDENTIAL_KEY`를 바꾸면 Target을 전부 다시 등록해야 한다.
+**결과.** 설정 변경도 서비스 재반영이 필요하다. `RUNTIME_CREDENTIAL_KEY`를 바꾸면 Target을 전부 다시 등록해야 한다.
 
 **근거.** `src/executor_service/settings.py`, `config.prd.yml` 주석, `docs/api-keys.md`.
 
@@ -317,7 +317,7 @@
 
 - 상태: 채택(기능). 보존 기간 정책은 유보.
 
-**맥락.** 이벤트·Outbox·Redis는 자동 정리되지만 실행 테이블, 공유 PV 결과, Jupyter 작업공간은 쌓이기만 했다. 무엇을 언제 지울지(규정, 사용자 요구)는 정해지지 않았다. 저장소 `docs/deferred-decisions.md` DD-008은 2026-09-06에 삭제 기능 자체를 유보했으나, 2026-12-06 PR 48로 운영자 purge를 먼저 구현했고, DD-008 상태도 "일부 결정"으로 바뀌었다.
+**맥락.** 이벤트·Outbox·Redis는 자동 정리되지만 실행 테이블, 공유 PV 결과, Jupyter 작업공간은 쌓이기만 했다. 무엇을 언제 지울지(규정, 사용자 요구)는 정해지지 않았다. `docs/deferred-decisions.md` DD-008은 2026-09-06에 삭제 기능 자체를 유보했으나, 2026-12-06에 운영자 purge를 먼저 구현했고, DD-008 상태도 "일부 결정"으로 바뀌었다.
 
 **결정.**
 - `POST /api/v1/maintenance/execution-purges`(admin)로 운영자가 조건(테넌트, 사용자, 프로젝트, 세션, 실행, 완료 시각, 상태)을 주고 범위(`RECORDS`, `ARTIFACTS`, `ALL`)를 고른다. 대상을 좁히는 조건 하나는 필수.

@@ -2,8 +2,8 @@
 
 | 항목 | 값 |
 |---|---|
-| 대상 | Executor 서비스 (`kimhwajin/executor`) |
-| 기준 | `main` `0bfccb6` (2026-12-15), 스키마 `0021` |
+| 대상 | Executor 서비스 |
+| 기준 | 스키마 리비전 `0021` |
 | 관련 문서 | [01 소스코드 설명서](01-소스코드-설명서.md), [02 DB 설계서](02-DB-설계서.md), [03 운영자 가이드](03-운영자-가이드.md), [04 유지보수 가이드](04-유지보수-가이드.md), [06 ADR](06-ADR-아키텍처-결정-기록.md) |
 
 파일 경로는 모두 저장소 루트 기준 전체 경로다(이름만 있는 `config.yml` 등은 루트 파일). 공유 폴더 문서는 공유 폴더 기준 경로로 적는다.
@@ -24,9 +24,9 @@ Executor는 호출자(Agent, Batch)가 보낸 Python 코드 묶음을 Jupyter �
 |---|---|
 | 실행 접수(REST, MCP), 멱등 처리 | 코드 생성, 실행 계획(Agent 책임) |
 | Jupyter 커널 배정, 실행, 취소, 시간 초과 중단, 재시도 | 최종 사용자 인증(호출 서비스가 넘긴 `X-User-Id`를 신뢰) |
-| 결과 저장(공유 PV), 노트북 반영, Artifact 등록·다운로드 | 커널 이미지와 패키지 관리(Jupyter 이미지 책임) |
+| 결과 저장(공유 PV), 노트북 반영, Artifact 등록·다운로드 | 커널 환경과 패키지 관리(Jupyter 쪽 책임) |
 | 실행 이벤트 발행(Redis Stream) | 이벤트 소비, 화면 |
-| Runtime Target(Jupyter 서버) 등록·감시·용량 관리 | Jupyter 서버 자체의 배포·스케일링 |
+| Runtime Target(Jupyter 서버) 등록·감시·용량 관리 | Jupyter 서버 자체의 설치·스케일링 |
 | 운영 기능: 접수 중단, 일괄 중지, 데이터 purge, 진단 | 메트릭 수집(미구현) |
 
 ### 1.3 용어
@@ -96,8 +96,8 @@ flowchart LR
 
 | ID | 요구·제약 | 설계 대응 |
 |---|---|---|
-| N-1 | **내부 폐쇄망 SaaS k8s.** ConfigMap·Secret 없음, 외부 인터넷 없음 | 설정 파일을 이미지에 포함, 비밀은 해시·사내 AES 암호문, 의존성은 사내 Nexus |
-| N-2 | **멀티 컨테이너 불가**(사이드카, 별도 Worker Deployment 불가) | API와 Worker를 한 프로세스 한 컨테이너에 둔다([ADR-007](06-ADR-아키텍처-결정-기록.md#adr-007)) |
+| N-1 | **내부 폐쇄망 SaaS k8s.** ConfigMap·Secret 없음, 외부 인터넷 없음 | 설정은 설정 파일로, 비밀은 해시·사내 AES 암호문, 의존성은 사내 Nexus |
+| N-2 | **멀티 컨테이너 불가**(사이드카, 별도 Worker 프로세스 불가) | API와 Worker를 한 프로세스 한 컨테이너에 둔다([ADR-007](06-ADR-아키텍처-결정-기록.md#adr-007)) |
 | N-3 | **CPU 기반 HPA 자동 적용.** Pod 수가 예고 없이 늘고 준다 | 무상태 Pod, DB로만 조율, 스케일 인 시 인계([ADR-004](06-ADR-아키텍처-결정-기록.md#adr-004), [ADR-009](06-ADR-아키텍처-결정-기록.md#adr-009)) |
 | N-4 | Pod가 죽어도 실행이 중복되거나 결과가 섞이면 안 된다 | lease + fencing token, 불변 결과 디렉터리([ADR-008](06-ADR-아키텍처-결정-기록.md#adr-008)) |
 | N-5 | 사용자 코드가 다른 사용자 파일을 읽으면 안 된다(보안 점검 지적) | 사용자별 커널 UID([ADR-013](06-ADR-아키텍처-결정-기록.md#adr-013)) |
@@ -152,30 +152,28 @@ Pod 간에는 직접 통신이 없다. 모든 조율은 PostgreSQL에서 한다.
 | 마이그레이션 한 번만 | PostgreSQL advisory lock |
 | 전체 접수 중단 | `executor_maintenance` 행(`FOR SHARE`/`FOR UPDATE`) |
 
-### 4.3 배포 뷰
+### 4.3 실행 환경 뷰
 
 ```mermaid
 flowchart TB
-  subgraph k8s["사내 SaaS k8s 네임스페이스"]
-    subgraph D["Deployment executor (RollingUpdate maxSurge 1 / maxUnavailable 0, HPA CPU)"]
-      P1["Pod: executor 컨테이너 1개<br/>requests 250m/512Mi, limits 2/2Gi<br/>/healthz liveness, /readyz readiness"]
+  subgraph k8s["사내 SaaS k8s"]
+    subgraph D["Executor Pod × N (CPU 기반 HPA)"]
+      P1["Pod: 컨테이너 1개 (API + Worker)<br/>/healthz liveness, /readyz readiness"]
       P2["Pod ..."]
     end
-    S[Service :8000] --> P1 & P2
-    subgraph JP["Jupyter Deployment(들) (root 서버, 커널은 사용자 UID)"]
-      J1[Jupyter + executor_resource_extension]
+    subgraph JP["Jupyter 서버(들) (root 서버, 커널은 사용자 UID)"]
+      J1[Jupyter + Executor 확장]
     end
   end
-  P1 & P2 --> PVC1[(executor-shared-pvc RWX /mnt/data)]
-  J1 --> PVC2[(Jupyter PVC RWX)]
+  P1 & P2 --> PVC1[(공유 PV: STORAGE_ROOT)]
+  J1 --> PVC2[(Jupyter PV)]
   P1 & P2 --> PG[(PostgreSQL)]
   P1 & P2 --> RS[(Redis Sentinel)]
 ```
 
-- Executor 컨테이너: UID 1000, read-only 루트 파일시스템, `/tmp`는 emptyDir, capability 전부 drop. `terminationGracePeriodSeconds` 90 = preStop 5초 + HTTP 20초 + Worker drain 30초 + 여유.
-- 설정: `APP_ENV=prd` → 이미지 안 `config.prd.yml`. 환경변수가 파일보다 우선.
-- Jupyter: 같은 풀의 서버는 같은 Jupyter PVC를 마운트해야 한다. Executor는 Jupyter PVC를 마운트하지 않는다.
-- 상세 조건은 03 문서 6.7.
+- 종료: SIGTERM을 받으면 HTTP 20초 + Worker drain 30초 + Outbox 10초가 필요하다. 플랫폼의 종료 유예 시간이 이보다 길어야 인계가 깨끗하게 끝난다.
+- 설정: `APP_ENV=prd` → `config.prd.yml`. 환경변수가 파일보다 우선.
+- 저장소: 모든 Executor Pod는 같은 공유 PV를, 같은 풀의 Jupyter 서버는 같은 Jupyter PV를 마운트해야 한다. Executor는 Jupyter PV를 마운트하지 않는다.
 
 ### 4.4 데이터 뷰
 
@@ -268,7 +266,7 @@ Redis Stream `executor.events.{tenant}`, 봉투 필드 `event_id`, `event_type`,
 
 ### 6.6 Runtime 계약 (Executor ↔ Jupyter 확장)
 
-Executor 쪽 계약은 `src/executor_service/domain/runtime.py`의 `RuntimeDriver`, Jupyter 쪽 구현은 확장 라우트 `/executor/kernel-reservations`(커널 예약과 활성화), `/executor/kernels/{id}/executions`(저널, 시작 응답에 커널 프로세스 `instance_id`), `/executor/resource-status`, `/executor/kernel-usage`, `/executor/storage/...`. 확장 소스는 `deploy/jupyter/extension/`. 확장과 Executor는 함께 버전을 관리한다. 새 필드는 "없으면 예전처럼" 동작하게 만드는 것이 원칙이지만, 커널 예약과 `instance_id`는 필수라서 확장을 먼저 모든 Target에 배포해야 한다(04 문서 4.2).
+Executor 쪽 계약은 `src/executor_service/domain/runtime.py`의 `RuntimeDriver`, Jupyter 쪽 구현은 확장 라우트 `/executor/kernel-reservations`(커널 예약과 활성화), `/executor/kernels/{id}/executions`(저널, 시작 응답에 커널 프로세스 `instance_id`), `/executor/resource-status`, `/executor/kernel-usage`, `/executor/storage/...`. 확장과 Executor는 함께 버전을 관리한다. 새 필드는 "없으면 예전처럼" 동작하게 만드는 것이 원칙이지만, 커널 예약과 `instance_id`는 필수라서 이것이 없는 확장과는 함께 쓸 수 없다(04 문서 4장).
 
 ---
 
@@ -277,7 +275,7 @@ Executor 쪽 계약은 `src/executor_service/domain/runtime.py`의 `RuntimeDrive
 | 속성 | 설계 |
 |---|---|
 | 확장성(HPA) | 무상태 Pod, DB로만 조율. Pod당 동시 실행 상한(20)으로 백로그를 여러 Pod에 나눔. 용량이 찼을 때 claim을 시도하지 않아 헛 CPU가 HPA를 부풀리지 않음. 주기 작업은 Pod 수가 늘어도 클러스터에서 한 번 |
-| 가용성 | 스케일 인·롤링 업데이트에 실행 인계, 크래시는 lease 만료 후 회수(최대 약 75초 정지). Worker 루프가 죽으면 liveness로 재시작. Redis 장애는 이벤트 지연만 |
+| 가용성 | 스케일 인·Pod 교체에 실행 인계, 크래시는 lease 만료 후 회수(최대 약 75초 정지). Worker 루프가 죽으면 liveness로 재시작. Redis 장애는 이벤트 지연만 |
 | 일관성 | 상태 원본 DB 하나, 전이 표 하나, fencing으로 늦은 쓰기 차단, 이벤트는 상태와 같은 트랜잭션, 결과 파일 불변 |
 | 정확히 한 번 실행 | 저널 요청 ID로 코드는 한 번만 보냄. 인계는 재생. 성공한 코드는 재실행하지 않음. 커널이 재시작돼 상태를 잃었으면 다음 Step을 보내지 않고 실패시킴(`instance_id` 검사). 저널 종료는 fsync·rename이 끝난 종료 파일만 인정 |
 | 보안 | API 키 해시 보관, 테넌트·사용자 소유 검사, 관리 API admin 전용, 커널은 사용자 UID로 실행(다른 사용자 파일 접근 불가), 파일 접근은 `O_NOFOLLOW`, 공유 PV 경로 안전 검사, 운영망에서 문서·MCP 끔, 요청 본문 상한(30 MiB) |
