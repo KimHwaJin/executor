@@ -3,7 +3,7 @@
 import asyncio
 from uuid import UUID
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, bindparam, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import load_only, noload
 
@@ -22,6 +22,7 @@ from executor_service.domain.enums import ExecutionStatus, TriggerType
 from executor_service.domain.errors import ExecutionNotFoundError
 from executor_service.domain.models import ExecutionStep
 from executor_service.infrastructure.db.models import (
+    ExecutionHandoverORM,
     ExecutionORM,
     ExecutionStepORM,
 )
@@ -43,6 +44,26 @@ from executor_service.infrastructure.execution_queries.status_reasons import (
 # long one is not asked about often.
 STATUS_CHECK_MIN_SECONDS = 0.2
 STATUS_CHECK_MAX_SECONDS = 2.0
+
+
+# One Execution and, if a Worker handed it over, that row. Callers ask for
+# this every fraction of a second while a run works, so the statement is
+# built once: putting it together and working out its cache key on each
+# request cost about a quarter of its CPU time. The handover's key is the
+# Execution's id, so at most one row joins, and it is read from the same
+# snapshot as the status it explains.
+_EXECUTION_WITH_HANDOVER = (
+    select(ExecutionORM, ExecutionHandoverORM)
+    .outerjoin(
+        ExecutionHandoverORM,
+        ExecutionHandoverORM.execution_id == ExecutionORM.id,
+    )
+    .where(ExecutionORM.id == bindparam("execution_id"))
+    .options(
+        load_only(*EXECUTION_DETAIL_COLUMNS),
+        noload(ExecutionORM.steps),
+    )
+)
 
 
 class SQLAlchemyExecutionReader:
@@ -129,19 +150,21 @@ class SQLAlchemyExecutionReader:
 
     async def execution(self, execution_id: UUID) -> ExecutionDetailView:
         async with self._session_factory() as session:
-            row = await session.scalar(
-                select(ExecutionORM)
-                .where(ExecutionORM.id == execution_id)
-                .options(
-                    load_only(*EXECUTION_DETAIL_COLUMNS),
-                    noload(ExecutionORM.steps),
+            found = (
+                await session.execute(
+                    _EXECUTION_WITH_HANDOVER, {"execution_id": execution_id}
                 )
-            )
-            if row is None:
+            ).first()
+            if found is None:
                 raise ExecutionNotFoundError(
                     f"Execution {execution_id} was not found."
                 )
-            reasons = await self._reasons.resolve(session, [row])
+            row, handover = found
+            reasons = await self._reasons.resolve(
+                session,
+                [row],
+                handovers={} if handover is None else {row.id: handover},
+            )
         return execution_detail_view(row, reasons[row.id])
 
     async def wait_until_settled(
