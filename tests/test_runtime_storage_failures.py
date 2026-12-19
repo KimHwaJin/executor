@@ -61,6 +61,7 @@ from tests.runtime_storage_fake import (
 
 class FailingRuntimeStorageDriver(InMemoryRuntimeStorage):
     failure_point: ClassVar[str] = ""
+    code_ran: ClassVar[bool] = False
     deleted_sessions: ClassVar[list[str]] = []
 
     def __init__(self, *_args: Any, **_kwargs: Any) -> None:
@@ -70,6 +71,7 @@ class FailingRuntimeStorageDriver(InMemoryRuntimeStorage):
     def configure(cls, failure_point: str) -> None:
         cls.reset_storage()
         cls.failure_point = failure_point
+        cls.code_ran = False
         cls.deleted_sessions = []
 
     async def prepare_workspace(
@@ -89,6 +91,7 @@ class FailingRuntimeStorageDriver(InMemoryRuntimeStorage):
         output_handler: RuntimeOutputHandler,
     ) -> RuntimeExecutionResult:
         await output_handler(stream_record("done\n"))
+        type(self).code_ran = True
         return RuntimeExecutionResult(execution_count=1)
 
     async def write_notebook(
@@ -98,10 +101,11 @@ class FailingRuntimeStorageDriver(InMemoryRuntimeStorage):
             raise RuntimeDriverError("notebook write failed")
         await super().write_notebook(path, notebook)
 
-    async def read_manifest(self, workspace_path: str, start: int) -> bytes:
-        if self.failure_point == "artifact_discovery":
+    async def artifact_snapshot(self, workspace_path: str) -> Any:
+        # Once the cell has run, the snapshot is what finds its Artifacts.
+        if self.failure_point == "artifact_discovery" and self.code_ran:
             raise RuntimeDriverError("artifact discovery failed")
-        return await super().read_manifest(workspace_path, start)
+        return await super().artifact_snapshot(workspace_path)
 
     async def interrupt_session(self, _runtime_session_id: str) -> None:
         pass

@@ -197,7 +197,7 @@ async def test_artifact_discovery_manifest_lineage_and_idempotency(
         "".join(json.dumps(entry) + "\n" for entry in entries).encode(),
     )
 
-    artifact_ids = await manager.discover_and_register(
+    artifact_ids, _left = await manager.discover_and_register(
         driver=driver,
         workspace=workspace,
         before=before,
@@ -205,7 +205,7 @@ async def test_artifact_discovery_manifest_lineage_and_idempotency(
         sequence=0,
         status=ArtifactStatus.AVAILABLE,
     )
-    repeated_ids = await manager.discover_and_register(
+    repeated_ids, _left = await manager.discover_and_register(
         driver=driver,
         workspace=workspace,
         before=before,
@@ -317,6 +317,73 @@ async def test_manifest_rejects_path_outside_pv(
             sequence=0,
             status=ArtifactStatus.AVAILABLE,
         )
+
+
+async def test_next_step_starts_from_what_the_step_before_left(
+    execution_service: ExecutionService,
+    engine: AsyncEngine,
+) -> None:
+    execution = await execution_service.submit(_command())
+    _, lease = await _seed_attempt(engine, execution.id, execution.steps[0].id)
+    workspace = WorkspaceManager().plan(execution)
+    manager = ExecutionArtifactManager(create_session_factory(engine))
+    manifest_reads = 0
+
+    class CountingStorage(InMemoryRuntimeStorage):
+        async def read_manifest(
+            self, workspace_path: str, start: int
+        ) -> bytes:
+            nonlocal manifest_reads
+            manifest_reads += 1
+            return await super().read_manifest(workspace_path, start)
+
+    driver = CountingStorage()
+    driver.reset_storage()
+    before = await manager.snapshot(driver, workspace)
+    driver.put_runtime_file(
+        f"{workspace.artifacts_path}/reports/first.md", b"# first\n"
+    )
+    driver.put_runtime_file(
+        workspace.manifest_path,
+        (
+            json.dumps(
+                {
+                    "storage_type": "PV",
+                    "artifact_type": "REPORT",
+                    "path": "artifacts/reports/first.md",
+                    "name": "first",
+                }
+            )
+            + "\n"
+        ).encode(),
+    )
+    first, left = await manager.discover_and_register(
+        driver=driver,
+        workspace=workspace,
+        before=before,
+        lease=lease,
+        sequence=0,
+        status=ArtifactStatus.AVAILABLE,
+    )
+    assert len(first) == 1
+    assert manifest_reads == 1
+
+    driver.put_runtime_file(
+        f"{workspace.artifacts_path}/reports/second.md", b"# second\n"
+    )
+    second, _left = await manager.discover_and_register(
+        driver=driver,
+        workspace=workspace,
+        before=left,
+        lease=lease,
+        sequence=0,
+        status=ArtifactStatus.AVAILABLE,
+    )
+
+    # Only the new file is registered, and a manifest that did not grow
+    # is not read again.
+    assert len(second) == 1 and second != first
+    assert manifest_reads == 1
 
 
 async def test_stale_lease_cannot_register_artifact(

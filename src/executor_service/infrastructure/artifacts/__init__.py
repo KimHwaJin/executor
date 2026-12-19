@@ -56,16 +56,18 @@ class ExecutionArtifactManager:
         sequence: int,
         status: ArtifactStatus,
         allow_cancel_requested: bool = False,
-    ) -> list[UUID]:
-        descriptors = await self._discovery.discover(
+    ) -> tuple[list[UUID], RuntimeStorageSnapshot]:
+        """Register what a cell left; also return the storage it left."""
+        descriptors, current = await self._discovery.discover(
             driver, workspace, before, status
         )
-        return await self._persistence.persist(
+        registered = await self._persistence.persist(
             descriptors,
             lease=lease,
             sequence=sequence,
             allow_cancel_requested=allow_cancel_requested,
         )
+        return registered, current
 
     async def register_notebook(
         self,

@@ -188,7 +188,7 @@ async def test_kernel_plot_with_spaces_and_unicode(
         )
         snapshot = await driver.artifact_snapshot(workspace)
         assert path in {item.path for item in snapshot.files}
-        descriptors = await ArtifactDiscovery().discover(
+        descriptors, _left = await ArtifactDiscovery().discover(
             driver,
             ExecutionWorkspace(
                 runtime_relative_path=workspace,

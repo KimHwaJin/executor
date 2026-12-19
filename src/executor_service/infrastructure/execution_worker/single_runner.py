@@ -19,6 +19,7 @@ from executor_service.domain.runtime import (
     RuntimeDriver,
     RuntimeDriverError,
     RuntimeExecutionError,
+    RuntimeStorageSnapshot,
 )
 from executor_service.infrastructure.db.models import RuntimeTargetORM
 from executor_service.infrastructure.execution_leases import (
@@ -221,16 +222,17 @@ class SingleExecutionRunner:
         runtime_session_id = job.runtime_session_id
         if runtime_session_id is None or start_sequence is None:
             raise RuntimeError("Runtime session ID was not established.")
+        left: RuntimeStorageSnapshot | None = None
         for sequence in range(start_sequence, len(cells.code)):
             if taken_over is not None:
                 step_run, step_handover = taken_over, handover
                 taken_over = None
             else:
                 step_run = await self._steps.start(
-                    job.driver, workspace, lease, sequence
+                    job.driver, workspace, lease, sequence, left
                 )
                 step_handover = None
-            await self._run_step(
+            left = await self._run_step(
                 job,
                 runtime_session_id,
                 cells,
@@ -339,8 +341,8 @@ class SingleExecutionRunner:
         sequence: int,
         step_run: StepRun,
         handover: StepHandover | None,
-    ) -> None:
-        """Run one Step and record its result.
+    ) -> RuntimeStorageSnapshot:
+        """Run one Step, record its result and return the storage it left.
 
         A failing Step is recorded here and re-raised for ``run`` to end the
         Execution; ``job`` remembers which Step failed.
@@ -407,7 +409,7 @@ class SingleExecutionRunner:
             raise
         await self._step_executor.mark_succeeded(lease, sequence, result)
         job.run_in_flight = None
-        await self._steps.publish_success(
+        return await self._steps.publish_success(
             driver,
             runtime_session_id,
             workspace,

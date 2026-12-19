@@ -19,6 +19,7 @@ from executor_service.domain.results import (
 )
 from executor_service.domain.runtime import (
     RuntimeDriver,
+    RuntimeStorageSnapshot,
 )
 from executor_service.infrastructure.db.models import RuntimeTargetORM
 from executor_service.infrastructure.execution_leases import (
@@ -224,6 +225,7 @@ class MultiExecutionRunner:
             step.sequence: self._step_executor.source_reference(step)
             for step in pending_steps
         }
+        left: RuntimeStorageSnapshot | None = None
         for pending in pending_steps:
             source_reference = source_references[pending.sequence]
             code = await self._result_store.read_source(source_reference)
@@ -232,10 +234,10 @@ class MultiExecutionRunner:
                 taken_over = None
             else:
                 step_run = await self._steps.start(
-                    driver, workspace, lease, pending.sequence
+                    driver, workspace, lease, pending.sequence, left
                 )
                 step_handover = None
-            completed = await self._run_step(
+            left = await self._run_step(
                 job,
                 runtime_session_id,
                 workspace,
@@ -249,7 +251,7 @@ class MultiExecutionRunner:
                     last=pending is pending_steps[-1],
                 ),
             )
-            if not completed:
+            if left is None:
                 return
         await self._multi_operation_state.complete(
             lease,
@@ -316,8 +318,11 @@ class MultiExecutionRunner:
         workspace: ExecutionWorkspace,
         operation_id: UUID,
         current: _OperationStep,
-    ) -> bool:
-        """Run one Step; False when its failure already ended the Operation."""
+    ) -> RuntimeStorageSnapshot | None:
+        """Run one Step and return the storage as it left it.
+
+        None when its failure already ended the Operation.
+        """
         lease, driver = job.lease, job.driver
         sequence = current.step.sequence
         job.run_in_flight = current.run
@@ -342,7 +347,7 @@ class MultiExecutionRunner:
             await self._abort_operation(
                 job, runtime_session_id, workspace, operation_id, current, exc
             )
-            return False
+            return None
         except StoredRuntimeExecutionError as exc:
             await self._step_executor.mark_failed(
                 lease, sequence, exc.stored_result, str(exc)
@@ -361,7 +366,7 @@ class MultiExecutionRunner:
                 error_message=str(exc),
                 failure_type=FailureType.TOOL_ERROR,
             )
-            return False
+            return None
         except StoredStepFailure as exc:
             if exc.stored_result is not None:
                 await self._step_executor.mark_failed(
@@ -374,7 +379,7 @@ class MultiExecutionRunner:
             raise
         await self._step_executor.mark_succeeded(lease, sequence, result)
         job.run_in_flight = None
-        await self._steps.publish_success(
+        return await self._steps.publish_success(
             driver,
             runtime_session_id,
             workspace,
@@ -383,7 +388,6 @@ class MultiExecutionRunner:
             current.run,
             last_in_operation=current.last,
         )
-        return True
 
     async def _abort_operation(
         self,

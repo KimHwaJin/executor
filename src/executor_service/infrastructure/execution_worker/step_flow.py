@@ -54,6 +54,7 @@ from executor_service.infrastructure.execution_worker.runtime_cleanup import (
 from executor_service.infrastructure.execution_worker.step_executor import (
     ExecutionStepExecutor,
 )
+from executor_service.infrastructure.execution_worker.timings import phase
 from executor_service.infrastructure.execution_worker.types import (
     RuntimeAbortResolution,
     StoredRuntimeExecutionTimeoutError,
@@ -204,10 +205,21 @@ class StepFlow:
         workspace: ExecutionWorkspace,
         lease: ExecutionLease,
         sequence: int,
+        left_by_previous: RuntimeStorageSnapshot | None = None,
     ) -> StepRun:
-        return await self._step_executor.mark_started(
-            lease, sequence, await self._artifacts.snapshot(driver, workspace)
-        )
+        """Record a Step's start and the storage it starts from.
+
+        ``left_by_previous`` is the storage as the Step before it left it;
+        nothing runs between the two, so it is not read again.
+        """
+        with phase("step_start"):
+            return await self._step_executor.mark_started(
+                lease,
+                sequence,
+                await self._artifacts.snapshot(driver, workspace)
+                if left_by_previous is None
+                else left_by_previous,
+            )
 
     async def execute(
         self,
@@ -269,12 +281,15 @@ class StepFlow:
         run: StepRun,
         *,
         last_in_operation: bool,
-    ) -> None:
+    ) -> RuntimeStorageSnapshot:
         """Release and register a Step whose success is committed.
 
         The notebook is rebuilt from the whole Execution, so it is written
         once, after the Operation's last Step. A failed, cancelled or
         interrupted Operation refreshes or invalidates it on its own path.
+
+        Returns the storage as the Step left it, for the next Step to
+        start from.
         """
         await self._step_executor.release(driver, runtime_session_id, run)
         if last_in_operation:
@@ -282,14 +297,18 @@ class StepFlow:
                 driver, lease, profile, workspace
             )
         try:
-            await self._artifacts.discover_and_register(
-                driver=driver,
-                workspace=workspace,
-                before=run.artifact_baseline,
-                lease=lease,
-                sequence=run.sequence,
-                status=ArtifactStatus.AVAILABLE,
-            )
+            with phase("artifacts"):
+                (
+                    _registered,
+                    left,
+                ) = await self._artifacts.discover_and_register(
+                    driver=driver,
+                    workspace=workspace,
+                    before=run.artifact_baseline,
+                    lease=lease,
+                    sequence=run.sequence,
+                    status=ArtifactStatus.AVAILABLE,
+                )
         except ExecutionLeaseLostError:
             raise
         except Exception as artifact_exc:
@@ -299,6 +318,7 @@ class StepFlow:
             raise ExecutionCompletionError(
                 "ARTIFACT_REGISTER"
             ) from artifact_exc
+        return left
 
     async def abort(
         self,

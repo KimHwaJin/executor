@@ -472,17 +472,13 @@ async def test_notebook_is_registered_from_what_its_save_reported(
 class DyingWorkerDriver(LiveNotebookDriver):
     """Stalls between the first Step and the second, like a frozen Pod."""
 
-    snapshots_since_first_step: ClassVar[int] = 0
     stalled: ClassVar[asyncio.Event]
 
     async def artifact_snapshot(self, workspace_path: str) -> Any:
         if self.executed:
-            # The first is taken after the Step ran, the next before the
-            # second Step starts.
-            type(self).snapshots_since_first_step += 1
-            if self.snapshots_since_first_step == 2:
-                self.stalled.set()
-                await asyncio.Event().wait()
+            # Taken once the first Step has run, to see what it left.
+            self.stalled.set()
+            await asyncio.Event().wait()
         return await super().artifact_snapshot(workspace_path)
 
 
@@ -493,7 +489,6 @@ async def test_run_failed_by_lease_recovery_keeps_what_it_ran(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     await _live_runtime(engine, monkeypatch)
-    DyingWorkerDriver.snapshots_since_first_step = 0
     DyingWorkerDriver.stalled = asyncio.Event()
     _patch_runtime_driver(monkeypatch, DyingWorkerDriver)
     LiveNotebookDriver.proceed.set()

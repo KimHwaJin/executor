@@ -32,6 +32,7 @@ from executor_service.domain.errors import InvalidStateTransitionError
 from executor_service.domain.runtime import (
     RuntimeDriverError,
     RuntimeFileMetadata,
+    RuntimeStorageSnapshot,
 )
 from executor_service.infrastructure.db.models import (
     ExecutionArtifactORM,
@@ -73,10 +74,13 @@ class CompletionDriver(RecordingMultiDriver):
             raise RuntimeDriverError("injected notebook metadata outage")
         return await super().file_metadata(path)
 
-    async def read_manifest(self, workspace_path: str, start: int) -> bytes:
-        if self.fault == "artifacts":
+    async def artifact_snapshot(
+        self, workspace_path: str
+    ) -> RuntimeStorageSnapshot:
+        # Once a cell has run, the snapshot is what finds its Artifacts.
+        if self.fault == "artifacts" and self.executed:
             raise RuntimeDriverError("injected artifact discovery outage")
-        return await super().read_manifest(workspace_path, start)
+        return await super().artifact_snapshot(workspace_path)
 
 
 def _sealed_manifest_bodies(root: Path) -> list[str]:

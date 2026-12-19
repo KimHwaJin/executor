@@ -27,17 +27,26 @@ class ArtifactDiscovery:
         workspace: ExecutionWorkspace,
         before: RuntimeStorageSnapshot,
         status: ArtifactStatus,
-    ) -> list[ArtifactDescriptor]:
-        manifest = await driver.read_manifest(
-            workspace.runtime_relative_path, before.manifest_size
-        )
-        manifest_descriptors = await self._manifest_descriptors(
-            driver, workspace, manifest, status
-        )
-        manifest_uris = {descriptor.uri for descriptor in manifest_descriptors}
+    ) -> tuple[list[ArtifactDescriptor], RuntimeStorageSnapshot]:
+        """Find what changed since ``before``, and the storage as it is now.
+
+        The cell has finished, so the returned snapshot is also what the
+        next cell starts from.
+        """
         current = await driver.artifact_snapshot(
             workspace.runtime_relative_path
         )
+        manifest_descriptors: list[ArtifactDescriptor] = []
+        # The manifest is read from where it ended before, so one that
+        # is still that long has nothing new to read.
+        if current.manifest_size != before.manifest_size:
+            manifest = await driver.read_manifest(
+                workspace.runtime_relative_path, before.manifest_size
+            )
+            manifest_descriptors = await self._manifest_descriptors(
+                driver, workspace, manifest, status
+            )
+        manifest_uris = {descriptor.uri for descriptor in manifest_descriptors}
         previous = {state.path: state for state in before.files}
         automatic: list[ArtifactDescriptor] = []
         for state in current.files:
@@ -56,7 +65,7 @@ class ArtifactDiscovery:
             )
             if descriptor.uri not in manifest_uris:
                 automatic.append(descriptor)
-        return [*manifest_descriptors, *automatic]
+        return [*manifest_descriptors, *automatic], current
 
     async def _manifest_descriptors(
         self,
