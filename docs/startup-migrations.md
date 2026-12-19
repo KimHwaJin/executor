@@ -37,7 +37,9 @@ SQL 파라미터, 임의 예외 메시지는 기동 오류에 노출하지 않�
 
 현재 마이그레이션은 PostgreSQL 트랜잭션 안에서 실행한다. 향후 `CREATE INDEX CONCURRENTLY`
 같이 autocommit이 필요한 마이그레이션은 그대로 추가하면 안 된다. 트랜잭션 잠금이 풀릴 수
-있으므로 별도 운영 절차 또는 잠금 설계 검토가 필요하다. 자동 기동 기능 자체는
+있으므로 별도 운영 절차 또는 잠금 설계 검토가 필요하다. 리비전 `0022`가 그 예다. 인덱스를
+트랜잭션 안에서 만들되 10초 안에 못 끝내면 `IndexBuildTimeoutError`로 그만두고, 운영자가
+`CREATE INDEX CONCURRENTLY`로 먼저 만들어 두면 그대로 지나간다. 자동 기동 기능 자체는
 revision을 추가하지 않았으며, 현재 head는 Execution의 `task_id`/`workflow_id`를 제거한 `0011`이다.
 
 ## Deployment만 사용할 수 있는 환경

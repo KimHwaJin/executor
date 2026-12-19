@@ -912,6 +912,103 @@ async def test_startup_lock_timeout_and_cancellation_release_resources(
     await upgrade_database(postgres_engine, settings)
 
 
+SESSION_INDEX = "ix_executions_runtime_target_session"
+
+
+def _downgrade_to_before_session_index(database_url: str) -> None:
+    config = Config(str(REPOSITORY_ROOT / "alembic.ini"))
+    config.attributes["database_url"] = database_url
+    config.attributes["configure_logger"] = False
+    command.downgrade(config, "0021")
+
+
+async def _session_index_state(engine: AsyncEngine) -> tuple[str, bool | None]:
+    """The schema revision, and whether the index is there and valid."""
+    async with engine.connect() as connection:
+        revision = await connection.scalar(
+            text("SELECT version_num FROM alembic_version")
+        )
+        valid = await connection.scalar(
+            text(
+                "SELECT indisvalid FROM pg_index"
+                " WHERE indexrelid = to_regclass(:name)"
+            ),
+            {"name": SESSION_INDEX},
+        )
+    return revision, valid
+
+
+async def test_session_index_build_gives_up_instead_of_holding_writes(
+    postgres_engine: AsyncEngine,
+) -> None:
+    url = postgres_engine.url.render_as_string(hide_password=False)
+    await asyncio.to_thread(_downgrade_to_before_session_index, url)
+    # A build that cannot finish in time, as on a very large table: here
+    # it waits behind a writer that keeps its transaction open.
+    impatient = Settings(
+        _env_file=None, db_migration_statement_timeout_seconds=1
+    )
+    async with postgres_engine.begin() as writer:
+        await writer.execute(
+            text("LOCK TABLE executions IN ROW EXCLUSIVE MODE")
+        )
+        with pytest.raises(
+            DatabaseMigrationError,
+            match="IndexBuildTimeoutError, sqlstate=57014",
+        ):
+            await upgrade_database(postgres_engine, impatient)
+    assert await _session_index_state(postgres_engine) == ("0021", None)
+
+    # The operator builds it without holding the table and starts again.
+    async with postgres_engine.execution_options(
+        isolation_level="AUTOCOMMIT"
+    ).connect() as operator:
+        await operator.execute(
+            text(
+                f"CREATE INDEX CONCURRENTLY {SESSION_INDEX}"
+                " ON executions (runtime_target_id)"
+                " WHERE runtime_session_id IS NOT NULL"
+            )
+        )
+    await upgrade_database(postgres_engine, Settings(_env_file=None))
+    assert await _session_index_state(postgres_engine) == ("0022", True)
+    await asyncio.to_thread(_upgrade_and_check_baseline, url)
+
+
+async def test_session_index_left_invalid_stops_startup(
+    postgres_engine: AsyncEngine,
+) -> None:
+    async with postgres_engine.connect() as connection:
+        superuser = await connection.scalar(
+            text("SELECT rolsuper FROM pg_roles WHERE rolname = current_user")
+        )
+    if not superuser:
+        # Marking an index invalid needs a superuser.
+        pytest.skip()
+    url = postgres_engine.url.render_as_string(hide_password=False)
+    await asyncio.to_thread(_downgrade_to_before_session_index, url)
+    # What an interrupted CREATE INDEX CONCURRENTLY leaves behind.
+    async with postgres_engine.begin() as connection:
+        await connection.execute(
+            text(
+                f"CREATE INDEX {SESSION_INDEX}"
+                " ON executions (runtime_target_id)"
+                " WHERE runtime_session_id IS NOT NULL"
+            )
+        )
+        await connection.execute(
+            text(
+                "UPDATE pg_index SET indisvalid = false"
+                " WHERE indexrelid = to_regclass(:name)"
+            ),
+            {"name": SESSION_INDEX},
+        )
+
+    with pytest.raises(DatabaseMigrationError, match="IndexNotValidError"):
+        await upgrade_database(postgres_engine, Settings(_env_file=None))
+    assert await _session_index_state(postgres_engine) == ("0021", False)
+
+
 async def test_startup_failure_rolls_back_and_preserves_safe_logging(
     postgres_engine: AsyncEngine,
     monkeypatch: pytest.MonkeyPatch,
