@@ -57,6 +57,9 @@ from executor_service.infrastructure.execution_worker.session_recovery import (
 from executor_service.infrastructure.execution_worker.step_executor import (
     ExecutionStepExecutor,
 )
+from executor_service.infrastructure.execution_worker.timings import (
+    report_event_loop_lag,
+)
 from executor_service.infrastructure.execution_worker.work_admission import (
     WorkAdmissionProcessor,
 )
@@ -326,6 +329,9 @@ class ExecutionWorker:
                     ),
                 )
             )
+        self._maintenance_loops.append(
+            asyncio.create_task(report_event_loop_lag(), name="event-loop-lag")
+        )
         self._dispatcher.set_accepting(True)
         self._admission_loops = [
             asyncio.create_task(

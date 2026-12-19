@@ -43,6 +43,7 @@ from executor_service.infrastructure.execution_leases import (
 from executor_service.infrastructure.execution_worker.failure_policy import (
     safe_error,
 )
+from executor_service.infrastructure.execution_worker.timings import phase
 from executor_service.infrastructure.runtime_diagnostics import (
     log_runtime_failure,
 )
@@ -272,9 +273,10 @@ class NotebookProjector:
     ) -> None:
         """A successful code path cannot ignore failed notebook delivery."""
         try:
-            projected = await self.project(
-                driver, lease, runtime_profile, workspace, reread=reread
-            )
+            with phase("notebook"):
+                projected = await self.project(
+                    driver, lease, runtime_profile, workspace, reread=reread
+                )
         except (ExecutionLeaseLostError, ExecutionCompletionError):
             raise
         except Exception as exc:
@@ -296,9 +298,10 @@ class NotebookProjector:
         a projection failure.
         """
         try:
-            return await self.project(
-                driver, lease, runtime_profile, workspace
-            )
+            with phase("notebook"):
+                return await self.project(
+                    driver, lease, runtime_profile, workspace
+                )
         except ExecutionLeaseLostError:
             raise
         except Exception as exc:

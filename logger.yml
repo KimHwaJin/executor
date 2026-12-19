@@ -21,6 +21,12 @@ loggers:
     level: NOTSET
     handlers: []
     propagate: true
+  # One INFO line per job saying where its time went, and the event loop
+  # lag once a minute. Set level to WARNING to turn both off.
+  executor_service.timings:
+    level: NOTSET
+    handlers: []
+    propagate: true
   uvicorn:
     level: NOTSET
     handlers: []

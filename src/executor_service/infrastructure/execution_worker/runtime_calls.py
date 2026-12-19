@@ -4,6 +4,7 @@ import logging
 from collections.abc import Awaitable
 from uuid import UUID
 
+from executor_service.infrastructure.execution_worker.timings import phase
 from executor_service.infrastructure.runtime_diagnostics import (
     log_runtime_failure,
 )
@@ -20,7 +21,8 @@ async def run_runtime_operation[T](
     sequence: int | None = None,
 ) -> T:
     try:
-        return await operation
+        with phase(name.removeprefix("executor.runtime.").replace(".", "_")):
+            return await operation
     except Exception as exc:
         log_runtime_failure(
             logger,

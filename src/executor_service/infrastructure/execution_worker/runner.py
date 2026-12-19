@@ -42,6 +42,10 @@ from executor_service.infrastructure.execution_worker.step_executor import (
 from executor_service.infrastructure.execution_worker.step_flow import (
     StepFlow,
 )
+from executor_service.infrastructure.execution_worker.timings import (
+    begin_job,
+    phase,
+)
 from executor_service.infrastructure.runtime_drivers import (
     RuntimeDriverProvider,
 )
@@ -110,33 +114,44 @@ class ExecutionRunner:
         True when claimed work ended here; False when nothing was claimed
         or the Execution went back to the queue.
         """
-        async with self._session_factory() as session:
-            row = (
-                await session.execute(
-                    select(
-                        ExecutionORM.status,
-                        ExecutionHandoverORM.execution_id.label("handover"),
+        timings = begin_job()
+        with phase("claim"):
+            async with self._session_factory() as session:
+                row = (
+                    await session.execute(
+                        select(
+                            ExecutionORM.status,
+                            ExecutionHandoverORM.execution_id.label(
+                                "handover"
+                            ),
+                        )
+                        .outerjoin(
+                            ExecutionHandoverORM,
+                            ExecutionHandoverORM.execution_id
+                            == ExecutionORM.id,
+                        )
+                        .where(ExecutionORM.id == execution_id)
                     )
-                    .outerjoin(
-                        ExecutionHandoverORM,
-                        ExecutionHandoverORM.execution_id == ExecutionORM.id,
-                    )
-                    .where(ExecutionORM.id == execution_id)
+                ).first()
+            if row is None:
+                return False
+            handover: StepHandover | None = None
+            if row.status == ExecutionStatus.RUNNING and row.handover:
+                taken_over = await self._claimer.claim_handover(execution_id)
+                if taken_over is None:
+                    return False
+                execution, target, lease, handover = taken_over
+            else:
+                claimed = await self._claimer.claim(execution_id)
+                if claimed is None:
+                    return False
+                execution, target, lease = claimed
+        try:
+            if execution.operation_mode == OperationMode.MULTI:
+                return await self._multi.run(
+                    execution, target, lease, handover
                 )
-            ).first()
-        if row is None:
-            return False
-        handover: StepHandover | None = None
-        if row.status == ExecutionStatus.RUNNING and row.handover:
-            taken_over = await self._claimer.claim_handover(execution_id)
-            if taken_over is None:
-                return False
-            execution, target, lease, handover = taken_over
-        else:
-            claimed = await self._claimer.claim(execution_id)
-            if claimed is None:
-                return False
-            execution, target, lease = claimed
-        if execution.operation_mode == OperationMode.MULTI:
-            return await self._multi.run(execution, target, lease, handover)
-        return await self._single.run(execution, target, lease, handover)
+            return await self._single.run(execution, target, lease, handover)
+        finally:
+            if timings is not None:
+                timings.log(execution.id, execution.operation_mode.value)
