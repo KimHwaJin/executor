@@ -1,3 +1,4 @@
+import asyncio
 import json
 from datetime import timedelta
 from typing import Any, cast
@@ -183,6 +184,52 @@ async def test_event_stream_serializes_the_ordered_public_envelope(
         stored = await session.get(ExecutionEventORM, event.id)
     assert stored is not None
     assert stored.schema_version == "1.0"
+
+
+async def test_committed_event_is_published_without_waiting_for_the_poll(
+    execution_service: ExecutionService, engine: AsyncEngine
+) -> None:
+    execution = await execution_service.submit(_submit_command())
+    factory = create_session_factory(engine)
+    redis = RecordingRedis()
+    batches = 0
+    polled = asyncio.Event()
+    published = asyncio.Event()
+
+    class CountingPublisher(OutboxPublisher):
+        async def publish_batch(self) -> int:
+            nonlocal batches
+            batches += 1
+            count = await super().publish_batch()
+            polled.set()
+            if count:
+                published.set()
+            return count
+
+    # The poll alone would take a minute to find the event.
+    publisher = CountingPublisher(
+        factory, cast(Redis, redis), "event-contract-v1", 60, 100
+    )
+    publisher.start()
+    try:
+        async with asyncio.timeout(5):
+            await polled.wait()
+            async with factory() as session, session.begin():
+                await persist_execution_event(
+                    session,
+                    execution_id=execution.id,
+                    event_type="execution.started",
+                    payload=_started_payload(),
+                )
+            await published.wait()
+            await asyncio.sleep(0.1)
+    finally:
+        await publisher.stop()
+
+    assert len(redis.messages[TENANT_STREAM]) == 1
+    # Its own commits do not wake it: the empty poll, the event, and one
+    # more look that found nothing left.
+    assert batches == 3
 
 
 async def test_multiple_events_in_one_transaction_receive_unique_sequences(

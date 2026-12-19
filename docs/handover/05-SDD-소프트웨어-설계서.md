@@ -136,7 +136,7 @@ Pod 하나 = 프로세스 하나 = asyncio 이벤트 루프 하나. 그 안에�
 | execution-reconciler | 1 | 1초 주기 또는 wake |
 | 실행 작업(job) | 최대 `EXECUTION_WORKER_MAX_ACTIVE`(20) + 취소 최대 `EXECUTION_WORKER_MAX_CANCELLATIONS`(4) | 대부분 Jupyter 응답 대기. 파일 쓰기는 스레드 풀 |
 | lease heartbeat | 실행마다 | 15초 |
-| Outbox 발행 | 1 | 0.5초 |
+| Outbox 발행 | 1 | 이벤트 커밋 직후, 그 밖에는 0.5초 |
 | 클러스터 주기 작업 6종 | 각 1 | 15초 또는 600초, 클러스터에서 한 Pod만 실제 수행 |
 
 설계 원칙: 이벤트 루프를 막는 작업(파일 I/O, fsync)은 `asyncio.to_thread`, 원격 호출에는 모두 타임아웃, 원격 I/O 동안 DB 연결을 쥐지 않는다. 그래서 동시 실행 수는 DB 풀 크기에 묶이지 않는다.

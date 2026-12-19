@@ -24,6 +24,10 @@ from executor_service.infrastructure.db.models import (
 from executor_service.infrastructure.events import (
     validate_execution_event_payload,
 )
+from executor_service.infrastructure.outbox_wake import (
+    add_listener,
+    remove_listener,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -50,15 +54,23 @@ class OutboxPublisher:
         self._shutdown_timeout_seconds = shutdown_timeout_seconds
         self._task: asyncio.Task[None] | None = None
         self._stop_event = asyncio.Event()
+        self._wake_event = asyncio.Event()
 
     def start(self) -> None:
         if self._task is None:
+            add_listener(self.wake)
             self._task = asyncio.create_task(
                 self._run(), name="outbox-publisher"
             )
 
+    def wake(self) -> None:
+        """Publish now instead of at the next poll."""
+        self._wake_event.set()
+
     async def stop(self) -> None:
+        remove_listener(self.wake)
         self._stop_event.set()
+        self._wake_event.set()
         if self._task is not None:
             try:
                 await asyncio.wait_for(
@@ -73,16 +85,21 @@ class OutboxPublisher:
 
     async def _run(self) -> None:
         while not self._stop_event.is_set():
+            # Cleared before reading: an event committed while this batch
+            # is being published is picked up by the next one.
+            self._wake_event.clear()
             try:
                 published = await self.publish_batch()
             except Exception:
                 # Database may be unavailable or not migrated during a rolling start.
                 logger.exception("Outbox polling failed")
                 published = 0
+                # Do not let new events turn an outage into a busy loop.
+                self._wake_event.clear()
             if published == 0:
                 try:
                     await asyncio.wait_for(
-                        self._stop_event.wait(),
+                        self._wake_event.wait(),
                         timeout=self._poll_interval_seconds,
                     )
                 except TimeoutError:

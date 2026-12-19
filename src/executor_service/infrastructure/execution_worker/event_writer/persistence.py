@@ -13,6 +13,7 @@ from executor_service.infrastructure.db.models import (
     OutboxEventORM,
 )
 from executor_service.infrastructure.events import build_execution_event
+from executor_service.infrastructure.outbox_wake import mark_events_queued
 
 
 async def persist_execution_event(
@@ -37,6 +38,7 @@ async def persist_execution_event(
     )
     session.add(ExecutionEventORM.from_domain(event))
     session.add(OutboxEventORM.from_execution_event(event))
+    mark_events_queued(session)
 
 
 async def next_execution_event_sequence(
