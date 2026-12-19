@@ -16,6 +16,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     Uuid,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -164,6 +165,14 @@ class ExecutionORM(Base):
             "status",
             "retry_strategy",
             "retained_runtime_session_until",
+        ),
+        # Admission counts a Target's sessions on every claim; few rows
+        # hold one, so the plain Target index reads far too many.
+        Index(
+            "ix_executions_runtime_target_session",
+            "runtime_target_id",
+            postgresql_where=text("runtime_session_id IS NOT NULL"),
+            sqlite_where=text("runtime_session_id IS NOT NULL"),
         ),
     )
 

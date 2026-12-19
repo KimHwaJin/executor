@@ -61,6 +61,14 @@ CHECKS = (
         "ORDER BY retained_runtime_session_until LIMIT 100",
     ),
     QueryPlanCheck(
+        "Target sessions awaiting cleanup",
+        "ix_executions_runtime_target_session",
+        "SELECT id FROM executions "
+        "WHERE runtime_target_id = '00000000-0000-0000-0000-000000000000' "
+        "AND runtime_session_id IS NOT NULL "
+        "AND runtime_session_cleanup_status IN ('PENDING', 'FAILED')",
+    ),
+    QueryPlanCheck(
         "pending outbox publication",
         "ix_outbox_pending",
         "SELECT id FROM outbox_events WHERE status = 'PENDING' "
