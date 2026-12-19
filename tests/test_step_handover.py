@@ -38,12 +38,14 @@ from executor_service.domain.runtime import (
     RuntimeExecutionResult,
     RuntimeOutputHandler,
     RuntimeSessionLostError,
+    RuntimeStorageSnapshot,
 )
 from executor_service.infrastructure.artifacts import ExecutionArtifactManager
 from executor_service.infrastructure.db.models import (
     ExecutionAttemptORM,
     ExecutionEventORM,
     ExecutionHandoverORM,
+    ExecutionOperationORM,
     ExecutionORM,
     ExecutionStepORM,
     RuntimeTargetORM,
@@ -307,6 +309,47 @@ async def test_shutdown_hands_the_running_step_to_another_worker(
     assert [event["step"]["sequence"] for event in step_events] == [0, 1]
     async with create_session_factory(engine)() as session:
         assert await session.get(ExecutionHandoverORM, execution_id) is None
+
+
+async def test_step_run_keeps_its_time_limits_for_the_next_worker(
+    execution_service: ExecutionService,
+    engine: AsyncEngine,
+    tmp_path: Path,
+) -> None:
+    execution_id = await _submit(
+        execution_service, engine, OperationMode.MULTI
+    )
+    factory = create_session_factory(engine)
+    async with factory() as session, session.begin():
+        await session.execute(
+            update(ExecutionStepORM)
+            .where(ExecutionStepORM.execution_id == execution_id)
+            .values(step_timeout_seconds=30)
+        )
+        await session.execute(
+            update(ExecutionOperationORM)
+            .where(ExecutionOperationORM.execution_id == execution_id)
+            .values(operation_timeout_seconds=90)
+        )
+    redis = Redis.from_url("redis://127.0.0.1:6379/15", decode_responses=True)
+    try:
+        worker = _worker(engine, tmp_path, "worker-a", redis)
+        claimed = await worker._claimer.claim(execution_id)
+        assert claimed is not None
+        lease = claimed[2]
+        started = await worker._step_executor.mark_started(
+            lease, 0, RuntimeStorageSnapshot((), 0)
+        )
+        # A Worker that takes the Step over counts from the same starts.
+        followed = await worker._step_executor.load_run(lease)
+    finally:
+        await redis.aclose()
+
+    assert [(limit.scope, limit.seconds) for limit in started.limits] == [
+        ("Step", 30.0),
+        ("Operation", 90.0),
+    ]
+    assert followed.limits == started.limits
 
 
 async def _expire_lease(engine: AsyncEngine, execution_id: UUID) -> None:

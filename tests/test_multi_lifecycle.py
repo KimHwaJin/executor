@@ -61,7 +61,10 @@ from executor_service.infrastructure.db.models import (
 from executor_service.infrastructure.db.session import create_session_factory
 from executor_service.infrastructure.execution_leases import ExecutionLease
 from executor_service.infrastructure.execution_worker import ExecutionWorker
-from executor_service.infrastructure.execution_worker.handover import StepRun
+from executor_service.infrastructure.execution_worker.handover import (
+    StepLimit,
+    StepRun,
+)
 from executor_service.infrastructure.result_storage import (
     FilesystemExecutionResultStore,
 )
@@ -219,12 +222,15 @@ class SlowExecutionDriver(RecordingMultiDriver):
         return RuntimeExecutionResult(execution_count=1)
 
 
-def _step_run(*, submitted: bool = False) -> StepRun:
+def _step_run(
+    *, submitted: bool = False, limits: tuple[StepLimit, ...] = ()
+) -> StepRun:
     return StepRun(
         sequence=0,
         request_id=uuid4(),
         submitted=submitted,
         artifact_baseline=RuntimeStorageSnapshot(files=(), manifest_size=0),
+        limits=limits,
     )
 
 
@@ -403,14 +409,6 @@ async def test_runtime_step_enforces_operation_and_step_timeouts(
     execution = await execution_service.submit(command)
     operation_id = execution.active_operation_id
     assert operation_id is not None
-    session_factory = create_session_factory(engine)
-    async with session_factory() as session, session.begin():
-        await session.execute(
-            update(ExecutionOperationORM)
-            .where(ExecutionOperationORM.id == operation_id)
-            .values(started_at=utc_now() - timedelta(seconds=2))
-        )
-
     worker, redis = _worker(engine, tmp_path)
     try:
         step = execution.steps[0]
@@ -433,7 +431,17 @@ async def test_runtime_step_enforces_operation_and_step_timeouts(
                 RecordingMultiDriver(),
                 "runtime-session",
                 "slow()",
-                run=_step_run(),
+                run=_step_run(
+                    limits=(
+                        StepLimit("Step", 1.0, utc_now()),
+                        # The Operation used up its time before this Step.
+                        StepLimit(
+                            "Operation",
+                            1.0,
+                            utc_now() - timedelta(seconds=2),
+                        ),
+                    )
+                ),
                 result_identity=result_identity,
                 source_reference=source_reference,
                 lease=ExecutionLease(
@@ -445,13 +453,9 @@ async def test_runtime_step_enforces_operation_and_step_timeouts(
             )
         assert operation_error.value.scope == "Operation"
 
-        async with session_factory() as session, session.begin():
-            await session.execute(
-                update(ExecutionOperationORM)
-                .where(ExecutionOperationORM.id == operation_id)
-                .values(operation_timeout_seconds=None, started_at=utc_now())
-            )
-        submitted = _step_run(submitted=True)
+        submitted = _step_run(
+            submitted=True, limits=(StepLimit("Step", 1.0, utc_now()),)
+        )
         SlowExecutionDriver.submitted[submitted.request_id] = "slow()"
         with pytest.raises(RuntimeExecutionTimeoutError) as step_error:
             await worker._step_executor.execute(

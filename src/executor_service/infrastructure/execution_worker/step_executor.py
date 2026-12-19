@@ -56,6 +56,7 @@ from executor_service.infrastructure.execution_worker.failure_policy import (
 )
 from executor_service.infrastructure.execution_worker.handover import (
     StepHandover,
+    StepLimit,
     StepRun,
     add_handover_completed_event,
     snapshot_from_json,
@@ -240,12 +241,26 @@ class ExecutionStepExecutor:
                     f"Execution Step {sequence} has no Operation."
                 )
             await add_step_started_event(session, lease, step)
+            operation = await session.get(
+                ExecutionOperationORM, step.operation_id
+            )
+            if operation is None:
+                raise ValueError(
+                    f"Execution Step {sequence} has no Operation."
+                )
+            limits = _step_limits(
+                step.step_timeout_seconds,
+                now,
+                operation.operation_timeout_seconds,
+                operation.started_at,
+            )
         return StepRun(
             sequence=sequence,
             request_id=request_id,
             submitted=False,
             artifact_baseline=artifact_baseline,
             kernel_instance_id=kernel_instance_id,
+            limits=limits,
         )
 
     async def load_run(self, lease: ExecutionLease) -> StepRun:
@@ -273,6 +288,25 @@ class ExecutionStepExecutor:
             if row is None:
                 raise ValueError("Handed-over Execution has no running Step.")
             sequence, step_run = row
+            timing = (
+                await session.execute(
+                    select(
+                        ExecutionStepORM.step_timeout_seconds,
+                        ExecutionStepORM.started_at.label("step_started_at"),
+                        ExecutionOperationORM.operation_timeout_seconds,
+                        ExecutionOperationORM.started_at,
+                    )
+                    .join(
+                        ExecutionOperationORM,
+                        ExecutionOperationORM.id
+                        == ExecutionStepORM.operation_id,
+                    )
+                    .where(
+                        ExecutionStepORM.execution_id == lease.execution_id,
+                        ExecutionStepORM.sequence == sequence,
+                    )
+                )
+            ).one()
             return StepRun(
                 sequence=sequence,
                 request_id=step_run.request_id,
@@ -281,6 +315,12 @@ class ExecutionStepExecutor:
                     step_run.artifact_baseline
                 ),
                 kernel_instance_id=execution.runtime_instance_id,
+                limits=_step_limits(
+                    timing.step_timeout_seconds,
+                    timing.step_started_at,
+                    timing.operation_timeout_seconds,
+                    timing.started_at,
+                ),
             )
 
     async def _mark_submitted(
@@ -498,40 +538,17 @@ class ExecutionStepExecutor:
         lease: ExecutionLease,
         handover: StepHandover | None = None,
     ) -> Any:
-        async with self._session_factory() as session:
-            row = (
-                await session.execute(
-                    select(
-                        ExecutionStepORM.step_timeout_seconds,
-                        ExecutionStepORM.started_at.label("step_started_at"),
-                        ExecutionOperationORM.operation_timeout_seconds,
-                        ExecutionOperationORM.started_at,
-                    )
-                    .join(
-                        ExecutionOperationORM,
-                        ExecutionOperationORM.id
-                        == ExecutionStepORM.operation_id,
-                    )
-                    .where(
-                        ExecutionStepORM.execution_id == lease.execution_id,
-                        ExecutionStepORM.sequence == run.sequence,
-                    )
-                )
-            ).one()
         # Deadlines are absolute, so a Worker that takes over a Step only
         # waits for the time that remains.
         now = utc_now()
         timeouts: list[tuple[float, float, str]] = []
-        for limit, started_at, scope in (
-            (row.step_timeout_seconds, row.step_started_at, "Step"),
-            (row.operation_timeout_seconds, row.started_at, "Operation"),
-        ):
-            if limit is None:
-                continue
-            remaining = limit - (now - (started_at or now)).total_seconds()
+        for limit in run.limits:
+            remaining = (
+                limit.seconds - (now - limit.started_at).total_seconds()
+            )
             if remaining <= 0 and not run.submitted:
-                raise RuntimeExecutionTimeoutError(scope, float(limit))
-            timeouts.append((max(remaining, 0.0), float(limit), scope))
+                raise RuntimeExecutionTimeoutError(limit.scope, limit.seconds)
+            timeouts.append((max(remaining, 0.0), limit.seconds, limit.scope))
         observations: list[tuple[BaseException, str, datetime]] = []
         execution_call = self._execute_with_result_store(
             observations,
@@ -860,6 +877,24 @@ class ExecutionStepExecutor:
             fencing_token=identity.fencing_token,
         )
         observations.append((error, phase, utc_now()))
+
+
+def _step_limits(
+    step_seconds: int | None,
+    step_started_at: datetime | None,
+    operation_seconds: int | None,
+    operation_started_at: datetime | None,
+) -> tuple[StepLimit, ...]:
+    """The time limits set for a Step; one never started counts from now."""
+    now = utc_now()
+    return tuple(
+        StepLimit(scope, float(seconds), started_at or now)
+        for scope, seconds, started_at in (
+            ("Step", step_seconds, step_started_at),
+            ("Operation", operation_seconds, operation_started_at),
+        )
+        if seconds is not None
+    )
 
 
 def _assign_step_result(

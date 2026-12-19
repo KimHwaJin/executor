@@ -43,6 +43,15 @@ class StepHandover:
 
 
 @dataclass(frozen=True, slots=True)
+class StepLimit:
+    """How long a Step or its Operation may run, counted from its start."""
+
+    scope: str
+    seconds: float
+    started_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
 class StepRun:
     """One Step's Jupyter journal request, as recorded at Step start."""
 
@@ -52,6 +61,7 @@ class StepRun:
     artifact_baseline: RuntimeStorageSnapshot
     # The kernel process earlier Steps ran on; None before the first Step.
     kernel_instance_id: str | None = None
+    limits: tuple[StepLimit, ...] = ()
 
 
 def snapshot_to_json(snapshot: RuntimeStorageSnapshot) -> dict[str, Any]:

@@ -42,7 +42,10 @@ from executor_service.infrastructure.execution_leases import (
 from executor_service.infrastructure.execution_queries import (
     SQLAlchemyExecutionQueryService,
 )
-from executor_service.infrastructure.execution_worker.handover import StepRun
+from executor_service.infrastructure.execution_worker.handover import (
+    StepLimit,
+    StepRun,
+)
 from executor_service.infrastructure.execution_worker.step_executor import (
     ExecutionStepExecutor,
 )
@@ -65,14 +68,6 @@ async def test_slow_diagnostics_does_not_replace_code_error_with_timeout(
 ):
     lease, execution = claimed
     factory = create_session_factory(engine)
-    from executor_service.infrastructure.db.models import ExecutionStepORM
-
-    async with factory() as session, session.begin():
-        await session.execute(
-            update(ExecutionStepORM)
-            .where(ExecutionStepORM.execution_id == execution.id)
-            .values(step_timeout_seconds=1)
-        )
     executor = ExecutionStepExecutor(
         factory, FilesystemExecutionResultStore(tmp_path)
     )
@@ -96,6 +91,8 @@ async def test_slow_diagnostics_does_not_replace_code_error_with_timeout(
                 request_id=uuid4(),
                 submitted=False,
                 artifact_baseline=RuntimeStorageSnapshot((), 0),
+                # The diagnostics below take longer than the Step may run.
+                limits=(StepLimit("Step", 1.0, utc_now()),),
             ),
             lease=lease,
             result_identity=executor.result_identity(step, lease),
