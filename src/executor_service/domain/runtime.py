@@ -197,36 +197,10 @@ class RuntimeOutputRecord:
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
-@dataclass(frozen=True, slots=True)
-class RuntimeNotebookSourceCell:
-    sequence: int
-    operation_id: UUID
-    step_id: UUID
-    source: str
-
-
-@dataclass(frozen=True, slots=True)
-class RuntimeNotebookPreparationResult:
-    notebook_path: str
-    prepared_cell_count: int
-    total_cell_count: int
-
-
 RuntimeOutputHandler = Callable[[RuntimeOutputRecord], Awaitable[None]]
 # Called once the replay of already-recorded output has been delivered;
 # the argument says whether the execution had already finished.
 RuntimeCatchUpHandler = Callable[[bool], Awaitable[None]]
-
-
-@runtime_checkable
-class RuntimeNotebookPreparer(Protocol):
-    async def prepare_notebook(
-        self,
-        workspace_path: str,
-        execution_id: UUID,
-        runtime_profile: str,
-        cells: tuple[RuntimeNotebookSourceCell, ...],
-    ) -> RuntimeNotebookPreparationResult: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -305,7 +279,9 @@ class RuntimeStorage(Protocol):
 
     async def write_notebook(
         self, path: str, notebook: dict[str, Any]
-    ) -> None: ...
+    ) -> RuntimeFileMetadata | None:
+        """Save the notebook; return the saved file's metadata if known."""
+        ...
 
     async def read_notebook(self, path: str) -> dict[str, Any]: ...
 

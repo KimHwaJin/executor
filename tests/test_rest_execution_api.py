@@ -432,7 +432,11 @@ async def test_rest_reads_runtime_owned_notebook_and_cell_outputs(
         await session.execute(
             update(ExecutionORM)
             .where(ExecutionORM.id == UUID(execution_id))
-            .values(runtime_target_id=target_id, notebook_path=relative)
+            .values(
+                runtime_target_id=target_id,
+                notebook_path=relative,
+                notebook_projection_status="SUCCEEDED",
+            )
         )
 
     summary = await client.get(

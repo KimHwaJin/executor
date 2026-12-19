@@ -2,14 +2,14 @@
 
 import re
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Protocol
+from uuid import UUID
 
 import nbformat
 from nbformat import NotebookNode
 from nbformat.v4.nbbase import random_cell_id
 
 from executor_service.domain.enums import RuntimeType
-from executor_service.domain.models import Execution
 from executor_service.domain.tenants import user_storage_path
 
 SAFE_SEGMENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$")
@@ -30,10 +30,27 @@ class ExecutionWorkspace:
     runtime_type: RuntimeType = RuntimeType.JUPYTER
 
 
+class WorkspaceOwner(Protocol):
+    """What places an Execution's folder: the domain object or its row."""
+
+    @property
+    def id(self) -> UUID: ...
+    @property
+    def tenant_id(self) -> str: ...
+    @property
+    def user_id(self) -> str: ...
+    @property
+    def project_id(self) -> str | None: ...
+    @property
+    def session_id(self) -> str | None: ...
+    @property
+    def runtime_type(self) -> RuntimeType: ...
+
+
 class WorkspaceManager:
     """Build safe Runtime-relative paths without touching an Executor filesystem."""
 
-    def plan(self, execution: Execution) -> ExecutionWorkspace:
+    def plan(self, execution: WorkspaceOwner) -> ExecutionWorkspace:
         owner_path = user_storage_path(
             _segment(execution.tenant_id, "tenant_id"),
             _segment(execution.user_id, "user_id"),

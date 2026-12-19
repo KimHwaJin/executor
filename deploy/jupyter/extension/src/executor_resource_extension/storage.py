@@ -199,11 +199,18 @@ class RuntimeStorage:
         ):
             raise StoragePathError("Notebook projection contract is invalid.")
         body = _json_body(notebook)
-        self._write(notebook_path, body)
+        modified_ns = self._write(notebook_path, body)
+        name = _parts(notebook_path)[-1]
         return {
             "notebook_path": notebook_path,
             "cell_count": len(cells),
             "checksum_sha256": hashlib.sha256(body).hexdigest(),
+            # What ``file_metadata`` would say of the file just saved, so
+            # the caller need not have it read back and hashed again.
+            "name": name,
+            "size_bytes": len(body),
+            "modified_ns": modified_ns,
+            "media_type": mimetypes.guess_type(name)[0],
         }
 
     def read_notebook(self, notebook_path: str) -> dict[str, Any]:
@@ -366,8 +373,11 @@ class RuntimeStorage:
 
     def _write(
         self, path: str, body: bytes, *, create_parents: bool = False
-    ) -> None:
-        """Publish ``body`` atomically, readable by shared-volume viewers."""
+    ) -> int:
+        """Publish ``body`` atomically, readable by shared-volume viewers.
+
+        Returns the saved file's modification time in nanoseconds.
+        """
 
         *parents, name = _parts(path)
         with self._directory(parents, create=create_parents) as directory:
@@ -386,6 +396,8 @@ class RuntimeStorage:
                     if _ISOLATES:
                         _inherit_owner(handle.fileno(), directory)
                     os.fsync(handle.fileno())
+                    # Renaming the file below keeps this time.
+                    modified_ns = os.fstat(handle.fileno()).st_mtime_ns
                 # A link at the target is replaced, not followed.
                 os.replace(
                     temporary, name, src_dir_fd=directory, dst_dir_fd=directory
@@ -394,6 +406,7 @@ class RuntimeStorage:
                 with suppress(FileNotFoundError):
                     os.unlink(temporary, dir_fd=directory)
                 raise
+            return modified_ns
 
 
 def _checked(raw_path: str) -> str:

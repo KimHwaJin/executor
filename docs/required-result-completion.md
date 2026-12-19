@@ -12,11 +12,17 @@
 | Operation | 소속 Step 성공/완전한 참조, Jupyter PV 노트북 저장, 실제 발견된 Artifact 등록 |
 | Execution | 위 기준과 최종 노트북 Artifact 등록, 런타임 세션 해제 완료 |
 
-노트북은 Operation의 마지막 Step이 성공한 뒤 한 번 작성한다. Step마다 다시 쓰지
-않으므로 Operation이 진행 중일 때 노트북은 직전 Operation까지의 내용이다. 노트북
-작성이 실패하면 그 Operation의 Step은 모두 SUCCEEDED로 남고 Operation이 FAILED가
-된다. 실패, 취소, Worker 중단 경로는 아래 "실패 처리"대로 노트북을 갱신하거나
-무효로 표시한다.
+노트북은 Operation이 끝날 때 한 번 작성한다. 성공으로 끝나든 실패·취소·시간
+초과로 끝나든 같다. 실행 전이나 실행 중에는 쓰지 않고 Step마다 다시 쓰지도
+않으므로, Operation이 진행 중일 때 노트북은 직전 Operation까지의 내용이고 첫
+Operation이 끝나기 전에는 파일이 없다. 노트북에는 그때까지의 모든 Step이 순서대로
+셀로 들어간다. 실행된 셀은 코드와 출력(오류 포함)을, 실행되지 않은 셀은 코드만
+갖는다. 시간 초과·출력 한도 초과·취소처럼 코드가 오류를 내지 않고 중단된 셀은
+마지막 출력으로 중단 사유(`ExecutionInterrupted`)를 갖는다.
+
+성공 경로에서 노트북 작성이 실패하면 그 Operation의 Step은 모두 SUCCEEDED로 남고
+Operation이 FAILED가 된다. 실패, 취소, Worker 중단 경로는 아래 "실패 처리"대로
+노트북을 작성한다.
 
 SINGLE은 Operation/Execution 종료가 연속으로 처리된다. MULTI는 성공 Operation마다
 WAITING_FOR_OPERATION으로 돌아가며, 노트북 파일은 계속 갱신한다. 변경 중인 노트북을
@@ -35,10 +41,24 @@ WAITING_FOR_OPERATION으로 돌아가며, 노트북 파일은 계속 갱신한�
 - 코드 자체의 오류/timeout/output-limit 뒤 best-effort 노트북 작성도 실패했다면
   원래 실행 실패 유형을 유지하고, 후속 실패는 별도 진단 이력에 남긴다.
 - Lease 소유권 상실/취소는 기존 fencing/cancellation 경로를 유지한다.
-- 협조적 취소/Worker 종료 시 노트북은 마지막 반영본에 머물 수 있다. 최신 Step을
-  미반영한 상태로 이전 projection 성공 표시를 유지하지 않고 `FAILED`와 사유를
-  남긴다(`NOTEBOOK_NOT_REFRESHED / NOTEBOOK_INTERRUPTED`). 부분 출력 원본은
-  공유 PV result_ref에서 읽으며, 취소·종료 중 자동 노트북 재생성은 하지 않는다.
+- 셀 밖의 실패(결과 저장 오류, 연결 끊김, 커널 시작 실패 등)로 Execution이 끝날
+  때도 종료 직전에 노트북을 best-effort로 작성한다. 작업공간이 Target에 만들어진
+  뒤라면 커널이 뜨지 않았어도 코드만 담은 노트북이 남는다.
+- 취소와 최대 실행 시간 초과는 취소를 처리하는 Worker가 커널을 멈춘 뒤 노트북을
+  작성하고 나서 종료 상태를 기록한다. 중단된 Step의 부분 출력은 공유 PV
+  result_ref에서 읽는다.
+- Worker가 죽어 lease 만료로 FAILED가 된 Execution은 복구 패스가 상태를 커밋한
+  뒤 노트북을 작성한다. 봉인된 결과만 읽고 봉인되지 않은 Step의 부분 파일은 읽지
+  않는다. 그 사이 재시도된 Execution은 건드리지 않는다.
+- 위 세 경로의 노트북 작성은 best-effort다. 실패해도 원래의 종료 상태와 실패
+  유형은 그대로이고 `notebook_projection_status=FAILED`와 진단 이력이 남는다.
+  취소와 복구 경로는 Target이 응답하지 않아도 30초 안에 포기한다.
+- 취소로 Step이 중단된 직후부터 위 작성이 끝나기 전까지는, 최신 Step을 반영하지
+  못한 이전 성공 표시를 유지하지 않고 `FAILED`와 사유를 남긴다
+  (`NOTEBOOK_NOT_REFRESHED / NOTEBOOK_INTERRUPTED`). 작성이 성공하면 `SUCCEEDED`로
+  바뀐다.
+- Worker 종료(drain)로 Step을 다른 Worker에 넘기지 못하고 실패 처리하는 경우에는
+  노트북을 다시 쓰지 않는다.
 - 최종 정리가 처음 실패했지만 best-effort 정리가 성공해도 해당 Execution은 보수적으로
   FAILED다. cleanup_status는 실제 정리 결과를 표시하고 원래 실패 진단은 보존한다.
 

@@ -32,8 +32,9 @@ from executor_service.infrastructure.execution_leases import (
     CancellationLease,
     ExecutionLease,
     ExecutionLeaseLostError,
-    require_active_cancellation_lease,
+    RecoveredExecution,
     require_active_lease,
+    require_owned_execution,
 )
 from executor_service.infrastructure.execution_queries.guards import (
     require_execution,
@@ -53,7 +54,7 @@ class DiagnosticRecorder:
 
     async def record(
         self,
-        lease: ExecutionLease | CancellationLease,
+        lease: ExecutionLease | CancellationLease | RecoveredExecution,
         error: BaseException,
         *,
         phase: str,
@@ -78,7 +79,7 @@ class DiagnosticRecorder:
                         )
                         attempt_id = lease.attempt_id
                     else:
-                        execution = await require_active_cancellation_lease(
+                        execution = await require_owned_execution(
                             session, lease
                         )
                         attempt_id = None

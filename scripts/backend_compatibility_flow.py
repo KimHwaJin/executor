@@ -29,6 +29,7 @@ from executor_service.domain.enums import (
 from executor_service.domain.models import utc_now
 from executor_service.domain.runtime import RuntimeOffering
 from executor_service.domain.tenants import tenant_event_stream
+from executor_service.infrastructure.artifacts import ExecutionArtifactManager
 from executor_service.infrastructure.cluster_passes import claim_pass
 from executor_service.infrastructure.db.models import (
     ExecutionEventORM,
@@ -56,6 +57,9 @@ from executor_service.infrastructure.execution_worker.claiming import (
 from executor_service.infrastructure.execution_worker.lease_heartbeat import (
     LeaseHeartbeatManager,
 )
+from executor_service.infrastructure.execution_worker.notebook_projector import (
+    NotebookProjector,
+)
 from executor_service.infrastructure.maintenance import (
     ExecutorMaintenanceService,
 )
@@ -76,6 +80,7 @@ from executor_service.infrastructure.runtime_registry import (
 from executor_service.infrastructure.runtime_target_selector import (
     RuntimeTargetSelector,
 )
+from executor_service.infrastructure.workspace import WorkspaceManager
 from executor_service.settings import Settings
 
 TENANT_ID = "smoke"
@@ -105,6 +110,8 @@ async def lifecycle_check(
             "Test schema must not contain any executions.",
         )
     await ExecutorMaintenanceService(sessions).initialize()
+    result_store = FilesystemExecutionResultStore(settings.storage_root)
+    workspace = WorkspaceManager()
     service = ExecutionService(
         lambda: SQLAlchemyUnitOfWork(sessions),
         {
@@ -112,7 +119,7 @@ async def lifecycle_check(
                 ("default",), JupyterRuntimeAdapter.capabilities
             )
         },
-        FilesystemExecutionResultStore(settings.storage_root),
+        result_store,
     )
     publisher = OutboxPublisher(
         sessions,
@@ -134,6 +141,12 @@ async def lifecycle_check(
         RuntimeDriverProvider(
             RuntimeTargetRegistry(sessions, settings),
             RuntimeAdapterRegistry(settings),
+        ),
+        NotebookProjector(
+            sessions,
+            result_store,
+            workspace,
+            ExecutionArtifactManager(sessions),
         ),
     )
     await redis.xgroup_create(

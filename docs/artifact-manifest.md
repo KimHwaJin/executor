@@ -18,10 +18,11 @@ All directories except `datasets/` are created before execution and may contain 
 subdirectories. A Tool that produces an execution-scoped dataset creates `datasets/` when needed.
 The first directory below `artifacts/` determines the automatic Artifact type. Files directly below
 `artifacts/` or inside an unknown directory are not registered; producers must use one of the
-defined directories and put unknown types under `artifacts/other/`. The live notebook remains
-under `notebooks/` and is registered separately after its first successful save,
-before code execution completes. Its stable Artifact ID points to the current saved file,
-including while running, waiting, failed or cancelled.
+defined directories and put unknown types under `artifacts/other/`. The notebook remains
+under `notebooks/` and is registered separately after its first successful save. Nothing is
+saved before or while code runs: the first save is when the first Operation ends, however it
+ends. Its stable Artifact ID then points to the current saved file, including while a later
+Operation runs or waits and after the Execution failed or was cancelled.
 
 A Tool only needs the Manifest when it creates a result elsewhere on Jupyter shared storage or records an
 S3 object.

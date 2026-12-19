@@ -240,24 +240,36 @@ async def test_cancelled_cell_registers_partial_file_as_incomplete_artifact(
     assert cancelled.steps[0].result_complete is (
         None if result_fault else False
     )
-    if result_fault in {None, "seal"}:
-        assert cancelled.notebook_projection_status == "FAILED"
-        if prior_projection == "FAILED":
-            assert cancelled.notebook_projection_error == (
-                "Earlier notebook failure"
-            )
-        else:
-            assert cancelled.notebook_projection_error is not None
-            assert "may be stale" in cancelled.notebook_projection_error
-            assert cancelled.notebook_projected_at is None
-            diagnostics = await SQLAlchemyDiagnosticQueryService(
-                session_factory
-            ).list(execution.id)
-            assert any(
-                item.diagnostic.phase == "NOTEBOOK_INTERRUPTED"
-                and item.diagnostic.category == "NOTEBOOK"
-                for item in diagnostics.items
-            )
+    # The stopped run skipped its notebook; the cancelling Worker saves
+    # it, whatever an earlier attempt had left behind.
+    assert cancelled.notebook_projection_status == "SUCCEEDED"
+    assert cancelled.notebook_projection_error is None
+    assert cancelled.notebook_projected_at is not None
+    assert cancelled.notebook_path is not None
+    stopped_cell, unrun_cell = FileWritingBlockedDriver.notebooks[
+        cancelled.notebook_path
+    ]["cells"]
+    assert stopped_cell["source"] == code
+    assert unrun_cell["source"] == "print('must not run')"
+    assert unrun_cell["outputs"] == []
+    if result_fault is None:
+        printed, stopped = stopped_cell["outputs"]
+        assert "before cancellation" in "".join(printed["text"])
+        assert stopped["output_type"] == "error"
+        assert stopped["ename"] == "ExecutionInterrupted"
+    else:
+        # Nothing of the stopped cell could be attached to its Step.
+        assert stopped_cell["outputs"] == []
+    if result_fault in {None, "seal"} and prior_projection == "SUCCEEDED":
+        # Until then the notebook was marked as not covering that Step.
+        diagnostics = await SQLAlchemyDiagnosticQueryService(
+            session_factory
+        ).list(execution.id)
+        assert any(
+            item.diagnostic.phase == "NOTEBOOK_INTERRUPTED"
+            and item.diagnostic.category == "NOTEBOOK"
+            for item in diagnostics.items
+        )
     if result_fault:
         diagnostics = await SQLAlchemyDiagnosticQueryService(
             session_factory

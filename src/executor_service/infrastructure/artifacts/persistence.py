@@ -19,8 +19,11 @@ from executor_service.infrastructure.db.models import (
     ExecutionStepORM,
 )
 from executor_service.infrastructure.execution_leases import (
+    CancellationLease,
     ExecutionLease,
+    RecoveredExecution,
     require_active_lease,
+    require_owned_execution,
 )
 
 
@@ -31,7 +34,10 @@ class ArtifactPersistence:
         self._session_factory = session_factory
 
     async def persist_notebook(
-        self, descriptor: ArtifactDescriptor, *, lease: ExecutionLease
+        self,
+        descriptor: ArtifactDescriptor,
+        *,
+        lease: ExecutionLease | CancellationLease | RecoveredExecution,
     ) -> list[UUID]:
         """Keep one live file reference, not a Step/Attempt snapshot.
 
@@ -42,7 +48,7 @@ class ArtifactPersistence:
         async with self._session_factory() as session, session.begin():
             # A cancellation request can arrive after the file was saved.
             # Preserve its reference while this Worker still owns the fence.
-            execution, _attempt = await require_active_lease(
+            execution = await require_owned_execution(
                 session,
                 lease,
                 allowed_statuses=(

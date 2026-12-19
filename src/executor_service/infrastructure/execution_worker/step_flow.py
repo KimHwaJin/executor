@@ -340,6 +340,28 @@ class StepFlow:
             driver, workspace, lease, sequence, before
         )
 
+    async def keep_failure_notebook(
+        self,
+        driver: RuntimeDriver,
+        workspace: ExecutionWorkspace,
+        profile: str,
+        lease: ExecutionLease,
+        failure: Exception,
+    ) -> None:
+        """Save what ran so far before a failure outside a cell ends the run.
+
+        Without this the Steps that did succeed would leave no notebook:
+        it is otherwise written only when an Operation ends.
+        """
+        if isinstance(
+            failure, ExecutionCompletionError
+        ) and failure.phase.startswith("NOTEBOOK_"):
+            # Saving the notebook is what failed; its error is recorded.
+            return
+        await self._notebook_projector.project_after_failure(
+            driver, lease, profile, workspace
+        )
+
     async def register_incomplete(
         self,
         driver: RuntimeDriver,

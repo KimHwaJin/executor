@@ -38,6 +38,10 @@ from executor_service.infrastructure.db.models import (
     RuntimeTargetORM,
 )
 from executor_service.infrastructure.diagnostic_mapping import diagnostic_for
+from executor_service.infrastructure.execution_leases import (
+    ExecutionLeaseLostError,
+    RecoveredExecution,
+)
 from executor_service.infrastructure.execution_worker.event_writer import (
     add_execution_completed_event,
     add_operation_completed_event,
@@ -49,6 +53,9 @@ from executor_service.infrastructure.execution_worker.execution_state import (
 from executor_service.infrastructure.execution_worker.handover import (
     begin_handover,
     running_step_attempt,
+)
+from executor_service.infrastructure.execution_worker.notebook_projector import (
+    NotebookProjector,
 )
 from executor_service.infrastructure.execution_worker.session_recovery import (
     RuntimeSessionRecovery,
@@ -62,6 +69,9 @@ from executor_service.infrastructure.runtime_adapters import (
 from executor_service.infrastructure.runtime_diagnostics import (
     log_runtime_failure,
 )
+from executor_service.infrastructure.runtime_drivers import (
+    RuntimeDriverProvider,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -73,25 +83,66 @@ class LeaseRecoveryProcessor:
         self,
         session_factory: async_sessionmaker[AsyncSession],
         session_recovery: RuntimeSessionRecovery,
+        notebook_projector: NotebookProjector,
+        driver_provider: RuntimeDriverProvider,
     ) -> None:
         self._session_factory = session_factory
         self._session_recovery = session_recovery
+        self._notebook_projector = notebook_projector
+        self._driver_provider = driver_provider
 
     async def recover(self) -> int:
         recovery = await self.fence_expired_leases()
-        await self.cleanup_targets(recovery.cleanup_targets)
+        await self.finish(recovery)
         return recovery.execution_count
+
+    async def finish(self, recovery: ExpiredLeaseRecovery) -> None:
+        """Do what fencing left for after its transaction committed."""
+        # Kernels first: they hold slots that waiting Executions need.
+        await self.cleanup_targets(recovery.cleanup_targets)
+        await self.keep_notebooks(recovery.notebooks)
+
+    async def keep_notebooks(
+        self, notebooks: tuple[RuntimeObservation, ...]
+    ) -> None:
+        """Save what each failed run had recorded into its notebook.
+
+        The Worker that ran it never reached its own notebook. Only
+        sealed results the Steps refer to are read; an unfinished Step's
+        private files are left alone.
+        """
+        for observation in notebooks:
+            try:
+                await self._notebook_projector.project_stopped(
+                    self._driver_provider,
+                    RecoveredExecution(
+                        observation.execution_id, observation.fencing_token
+                    ),
+                )
+            except ExecutionLeaseLostError:
+                # Retried since: that run writes the notebook itself.
+                continue
+            except Exception as exc:
+                log_runtime_failure(
+                    logger,
+                    exc,
+                    phase="NOTEBOOK_LEASE_EXPIRED_SAVE",
+                    execution_id=observation.execution_id,
+                    fencing_token=observation.fencing_token,
+                    target_id=observation.target_id,
+                )
 
     async def fence_expired_leases(self) -> ExpiredLeaseRecovery:
         """Fail every RUNNING Execution whose Worker stopped renewing its lease.
 
         A Step still running on its kernel is handed over instead. Kernels
-        to delete are returned; ``cleanup_targets`` deletes them after the
-        transaction commits.
+        to delete and notebooks to save are returned; ``finish`` sees to
+        them after the transaction commits.
         """
         now = utc_now()
         cleanup_targets: list[RuntimeObservation] = []
         stale_notebooks: list[RuntimeObservation] = []
+        notebooks: list[RuntimeObservation] = []
         recovered_count = 0
         async with self._session_factory() as session, session.begin():
             expired = list(
@@ -119,6 +170,11 @@ class LeaseRecoveryProcessor:
                     stale_notebooks.append(
                         RuntimeObservation.capture(execution)
                     )
+                if (
+                    execution.workspace_path is not None
+                    and execution.runtime_target_id is not None
+                ):
+                    notebooks.append(RuntimeObservation.capture(execution))
                 if execution.runtime_session_id is not None:
                     cleanup_targets.append(
                         RuntimeObservation.capture(execution)
@@ -137,6 +193,7 @@ class LeaseRecoveryProcessor:
         return ExpiredLeaseRecovery(
             execution_count=recovered_count,
             cleanup_targets=tuple(cleanup_targets),
+            notebooks=tuple(notebooks),
         )
 
     async def _fail_expired(
@@ -309,8 +366,8 @@ def _invalidate_notebook(
     A dead/frozen Worker cannot run its interruption handler. A previous
     successful projection says nothing about the latest Step or an
     interrupted projection. Invalidate it in the same fenced transaction as
-    the failed state/events. Never scan private partial files or rewrite
-    the notebook.
+    the failed state/events. Nothing is read or written here: the notebook
+    is saved again after the commit, from sealed results only.
     """
     if (
         execution.notebook_path is None

@@ -3,7 +3,7 @@
 | 항목 | 값 |
 |---|---|
 | 대상 | Executor 서비스 |
-| 기준 | 스키마 리비전 `0021` |
+| 기준 | 스키마 리비전 `0022` |
 | 관련 문서 | [01 소스코드 설명서](01-소스코드-설명서.md), [02 DB 설계서](02-DB-설계서.md), [03 운영자 가이드](03-운영자-가이드.md), [04 유지보수 가이드](04-유지보수-가이드.md) |
 
 파일 경로는 모두 저장소 루트 기준 전체 경로다(이름만 있는 `config.yml` 등은 루트 파일).
@@ -208,7 +208,7 @@ ERD와 테이블 정의는 [02 문서](02-DB-설계서.md).
 | 시나리오 | 흐름 | 상세 |
 |---|---|---|
 | 제출 | 검증 → 멱등 조회 → 스냅샷(연결 없이) → INSERT → 202 → 같은 Pod Worker wake | 01 문서 4.1 |
-| SINGLE 실행 | admission → claim(Target, fencing, lease, Attempt) → 작업공간·노트북 → 커널 예약(ID를 DB에 기록) → 예약 커널 시작 → Step마다 저널 실행(첫 Step의 커널 프로세스를 기록하고 이후 Step은 그 프로세스에서만)·결과 봉인·DB 반영 → 노트북 반영 → 커널 삭제 → 완료 이벤트 | 01 문서 4.2 |
+| SINGLE 실행 | admission → claim(Target, fencing, lease, Attempt) → 작업공간 → 커널 예약(ID를 DB에 기록) → 예약 커널 시작 → Step마다 저널 실행(첫 Step의 커널 프로세스를 기록하고 이후 Step은 그 프로세스에서만)·결과 봉인·DB 반영 → 노트북 반영 → 커널 삭제 → 완료 이벤트 | 01 문서 4.2 |
 | MULTI | 첫 Operation 후 WAITING_FOR_OPERATION(커널 유지) → Operation 추가 시 같은 Target·커널로 QUEUED → … → finalize 또는 대기 초과로 종료 | `src/executor_service/infrastructure/execution_worker/multi_runner.py`, `src/executor_service/infrastructure/execution_worker/multi_lifecycle.py` |
 | 취소 | API가 CANCEL_REQUESTED → Worker가 Pod당 최대 4개씩 취소 lease 획득, fencing 증가 → 커널 interrupt·확인 → CANCELLED | `src/executor_service/infrastructure/execution_worker/cancellation.py` |
 | 시간 초과 | Step·Operation 한도 초과 → interrupt → 멈춤 확인 결과(`runtime_abort_status`)로 실패 확정 | `src/executor_service/infrastructure/execution_worker/run_finalizer.py` |
@@ -275,7 +275,7 @@ Executor 쪽 계약은 `src/executor_service/domain/runtime.py`의 `RuntimeDrive
 | 일관성 | 상태 원본 DB 하나, 전이 표 하나, fencing으로 늦은 쓰기 차단, 이벤트는 상태와 같은 트랜잭션, 결과 파일 불변 |
 | 정확히 한 번 실행 | 저널 요청 ID로 코드는 한 번만 보냄. 인계는 재생. 성공한 코드는 재실행하지 않음. 커널이 재시작돼 상태를 잃었으면 다음 Step을 보내지 않고 실패시킴(`instance_id` 검사). 저널 종료는 fsync·rename이 끝난 종료 파일만 인정 |
 | 보안 | API 키 해시 보관, 테넌트·사용자 소유 검사, 관리 API admin 전용, 커널은 사용자 UID로 실행(다른 사용자 파일 접근 불가), 파일 접근은 `O_NOFOLLOW`, 공유 PV 경로 안전 검사, 운영망에서 문서·MCP 끔, 요청 본문 상한(30 MiB) |
-| 성능 | 원격 I/O 중 DB 연결 미보유, fsync 최소화(Operation 스냅샷 1회, Step 봉인 1회), 노트북 반영은 Operation마다 1회, Jupyter 클라이언트 재사용, 상태 조회 롱폴 |
+| 성능 | 원격 I/O 중 DB 연결 미보유, fsync 최소화(Operation 스냅샷 1회, Step 봉인 1회), 노트북 반영은 Operation이 끝날 때 1회(실행 전·실행 중에는 쓰지 않음), Jupyter 클라이언트 재사용, 상태 조회 롱폴 |
 | 관측성 | 표준 로그, Runtime 실패 구조화 로그, 실행별 진단·이벤트·시도 이력 API, `/workerz`, 이벤트 스트림 진단 API. 메트릭 엔드포인트는 없음 |
 | 확장 용이성 | Runtime 종류는 어댑터 하나로 추가(capability 기반). 새 기능 연결 지점은 01 문서 8장 |
 | 운영성 | 접수 중단·재개, 일괄 중지 Run, Target drain, 고아 커널 정리, purge(dry run, 한도, 재개 가능) |

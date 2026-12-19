@@ -14,8 +14,6 @@ from executor_service.domain.runtime import (
     RuntimeFileContent,
     RuntimeFileMetadata,
     RuntimeKernelUsage,
-    RuntimeNotebookPreparationResult,
-    RuntimeNotebookSourceCell,
     RuntimeOutputHandler,
     RuntimeResourceObservation,
     RuntimeStorageSnapshot,
@@ -151,20 +149,6 @@ class JupyterRuntimeDriver:
     ) -> None:
         await self._execution.release(session_id, request_id)
 
-    async def prepare_notebook(
-        self,
-        workspace_path: str,
-        execution_id: UUID,
-        runtime_profile: str,
-        cells: tuple[RuntimeNotebookSourceCell, ...],
-    ) -> RuntimeNotebookPreparationResult:
-        return await self._storage.prepare_notebook(
-            workspace_path,
-            execution_id,
-            runtime_profile,
-            cells,
-        )
-
     async def prepare_workspace(
         self, workspace_path: str, owner_path: str, owner_uid: int
     ) -> None:
@@ -185,8 +169,8 @@ class JupyterRuntimeDriver:
 
     async def write_notebook(
         self, path: str, notebook: dict[str, Any]
-    ) -> None:
-        await self._storage.write_notebook(path, notebook)
+    ) -> RuntimeFileMetadata | None:
+        return await self._storage.write_notebook(path, notebook)
 
     async def read_notebook(self, path: str) -> dict[str, Any]:
         return await self._storage.read_notebook(path)

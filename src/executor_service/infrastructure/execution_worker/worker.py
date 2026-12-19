@@ -147,6 +147,7 @@ class ExecutionWorker:
             self._claimer,
             self._lease_heartbeat,
             self._driver_provider,
+            self._notebook_projector,
         )
         self._session_recovery = RuntimeSessionRecovery(
             session_factory,
@@ -155,6 +156,8 @@ class ExecutionWorker:
         self._lease_recovery = LeaseRecoveryProcessor(
             session_factory,
             self._session_recovery,
+            self._notebook_projector,
+            self._driver_provider,
         )
         self._retained_session_cleaner = RetainedSessionCleaner(
             session_factory,
@@ -305,12 +308,10 @@ class ExecutionWorker:
                 ),
             ),
         ]
-        if startup_recovery.cleanup_targets:
+        if startup_recovery.cleanup_targets or startup_recovery.notebooks:
             self._maintenance_loops.append(
                 asyncio.create_task(
-                    self._lease_recovery.cleanup_targets(
-                        startup_recovery.cleanup_targets
-                    ),
+                    self._lease_recovery.finish(startup_recovery),
                     name=STARTUP_CLEANUP_TASK_NAME,
                 )
             )

@@ -1,6 +1,6 @@
 # Executor 인수인계서
 
-기준: 스키마 리비전 `0021`
+기준: 스키마 리비전 `0022`
 
 파일 경로는 모두 저장소 루트 기준 전체 경로다(이름만 있는 `config.yml` 등은 루트 파일).
 
@@ -68,7 +68,7 @@ Python 3.12, FastAPI + Uvicorn, SQLAlchemy 2 (async, psycopg 3), Alembic, redis-
 | 위치 | 내용 |
 |---|---|
 | `src/executor_service/` | 서비스 코드 (205개 파일, 약 34,400줄) |
-| `migrations/versions/` | Alembic 리비전 `0001`~`0021` |
+| `migrations/versions/` | Alembic 리비전 `0001`~`0022` |
 | `config.yml`, `config.{dev,stg,prd}.yml` | 설정 |
 | `config.example.yml` | 모든 설정 키와 기본값, 한국어 설명. 서비스는 읽지 않는다 |
 
@@ -106,7 +106,7 @@ Python 3.12, FastAPI + Uvicorn, SQLAlchemy 2 (async, psycopg 3), Alembic, redis-
 
 ### 6.2 진행 중
 
-진행 중인 변경은 없다. 기대 리비전은 `0021`이다. **호환 조건:** 지금 Executor는 커널 예약 API와 `instance_id`를 주는 Jupyter 확장에서만 동작한다([04 문서](04-유지보수-가이드.md) 4장).
+진행 중인 변경은 없다. 기대 리비전은 `0022`이다. **호환 조건:** 지금 Executor는 커널 예약 API와 `instance_id`를 주는 Jupyter 확장에서만 동작한다([04 문서](04-유지보수-가이드.md) 4장).
 
 ### 6.3 알려진 한계 (운영 전 결정 필요)
 

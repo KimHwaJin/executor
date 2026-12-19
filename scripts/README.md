@@ -53,7 +53,7 @@
 | `jupyter_gateway_smoke.py` | Jupyter REST와 journal API |
 | `jupyter_artifact_smoke.py` | 자동 및 Manifest Artifact 등록 |
 | `jupyter_output_completeness_smoke.py` | 출력 누락 감지 |
-| `live_notebook_artifact_e2e.py` | 실행 중 노트북 조회와 원자적 다운로드 (`redis_compatibility_lifecycle_smoke.py`가 띄운 일회용 환경에서 실행) |
+| `live_notebook_artifact_e2e.py` | 실행이 끝난 뒤(성공·실패·취소) 남는 노트북과 원자적 다운로드 (`redis_compatibility_lifecycle_smoke.py`가 띄운 일회용 환경에서 실행) |
 | `single_execution_observability_smoke.py` | SINGLE 상태, 영속화, 이벤트, Artifact, 세션 정리 |
 | `single_failure_retry_cancel_e2e.py` | SINGLE 실패, 재시도, 취소의 모든 영속 경계 |
 | `multi_execution_lifecycle_e2e.py` | MULTI 보정, 마무리, 취소의 영속 경계 |

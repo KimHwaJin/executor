@@ -71,6 +71,26 @@ class RuntimeStorageTests(unittest.TestCase):
             )
             persisted = json.loads(notebook_path.read_text(encoding="utf-8"))
             self.assertEqual(projection["cell_count"], 1)
+            # The save reports what a metadata read of the file would.
+            self.assertEqual(
+                {
+                    key: projection[key]
+                    for key in (
+                        "name",
+                        "size_bytes",
+                        "modified_ns",
+                        "media_type",
+                        "checksum_sha256",
+                    )
+                },
+                {
+                    key: value
+                    for key, value in storage.file_metadata(
+                        result["notebook_path"]
+                    ).items()
+                    if key != "path"
+                },
+            )
             self.assertEqual(
                 persisted["cells"][0]["outputs"][0]["text"], "hello\n"
             )

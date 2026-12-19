@@ -2,15 +2,12 @@
 
 from contextlib import AbstractAsyncContextManager
 from typing import Any
-from uuid import UUID
 
 from executor_service.domain.runtime import (
     RuntimeDriverError,
     RuntimeFileContent,
     RuntimeFileMetadata,
     RuntimeFileState,
-    RuntimeNotebookPreparationResult,
-    RuntimeNotebookSourceCell,
     RuntimeStorageSnapshot,
 )
 from executor_service.infrastructure.jupyter.transport import (
@@ -21,54 +18,6 @@ from executor_service.infrastructure.jupyter.transport import (
 class JupyterStorageClient:
     def __init__(self, transport: JupyterHttpTransport) -> None:
         self._transport = transport
-
-    async def prepare_notebook(
-        self,
-        workspace_path: str,
-        execution_id: UUID,
-        runtime_profile: str,
-        cells: tuple[RuntimeNotebookSourceCell, ...],
-    ) -> RuntimeNotebookPreparationResult:
-        response = await self._transport.request(
-            "POST",
-            "/executor/storage/notebooks/prepare",
-            json={
-                "workspace_path": workspace_path,
-                "execution_id": str(execution_id),
-                "runtime_profile": runtime_profile,
-                "cells": [
-                    {
-                        "sequence": cell.sequence,
-                        "operation_id": str(cell.operation_id),
-                        "step_id": str(cell.step_id),
-                        "source": cell.source,
-                    }
-                    for cell in cells
-                ],
-            },
-            timeout=self._transport.storage_timeout_seconds,
-        )
-        try:
-            payload = response.json()
-            result = RuntimeNotebookPreparationResult(
-                notebook_path=str(payload["notebook_path"]),
-                prepared_cell_count=int(payload["prepared_cell_count"]),
-                total_cell_count=int(payload["total_cell_count"]),
-            )
-        except (KeyError, TypeError, ValueError) as exc:
-            raise RuntimeDriverError(
-                "Jupyter notebook preparation response is invalid."
-            ) from exc
-        if (
-            result.notebook_path
-            != f"{workspace_path}/notebooks/execution.ipynb"
-            or result.prepared_cell_count != len(cells)
-            or result.total_cell_count < result.prepared_cell_count
-        ):
-            raise RuntimeDriverError(
-                "Jupyter notebook preparation acknowledgement is invalid."
-            )
-        return result
 
     async def prepare_workspace(
         self, workspace_path: str, owner_path: str, owner_uid: int
@@ -162,7 +111,12 @@ class JupyterStorageClient:
 
     async def write_notebook(
         self, path: str, notebook: dict[str, Any]
-    ) -> None:
+    ) -> RuntimeFileMetadata | None:
+        """Save the notebook; return its metadata if the Runtime gave it.
+
+        An older Runtime acknowledges the save without the file's size and
+        time: the caller then asks for its metadata separately.
+        """
         response = await self._transport.request(
             "POST",
             "/executor/storage/notebooks/project",
@@ -171,12 +125,27 @@ class JupyterStorageClient:
         )
         try:
             payload = response.json()
+            checksum = str(payload["checksum_sha256"])
             if (
                 payload.get("notebook_path") != path
                 or int(payload["cell_count"]) != len(notebook["cells"])
-                or len(str(payload["checksum_sha256"])) != 64
+                or len(checksum) != 64
             ):
                 raise ValueError("invalid notebook projection acknowledgement")
+            if "size_bytes" not in payload or "modified_ns" not in payload:
+                return None
+            return RuntimeFileMetadata(
+                path=path,
+                name=str(payload["name"]),
+                size_bytes=int(payload["size_bytes"]),
+                modified_ns=int(payload["modified_ns"]),
+                media_type=(
+                    str(payload["media_type"])
+                    if payload.get("media_type") is not None
+                    else None
+                ),
+                checksum_sha256=checksum,
+            )
         except (KeyError, TypeError, ValueError) as exc:
             raise RuntimeDriverError(
                 "Jupyter notebook projection acknowledgement is invalid."

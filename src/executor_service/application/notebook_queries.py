@@ -111,7 +111,11 @@ class ExecutionNotebookQueryService:
 
     async def _load(self, execution_id: UUID) -> dict[str, Any]:
         execution = await self._executions.execution(execution_id)
-        if not execution.notebook_path:
+        # The file is first written when the first Operation ends.
+        if (
+            not execution.notebook_path
+            or execution.notebook_projection_status == "NOT_STARTED"
+        ):
             raise ExecutionNotebookNotAvailableError(
                 f"Execution {execution_id} notebook is not available yet."
             )

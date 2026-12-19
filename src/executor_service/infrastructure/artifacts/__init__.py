@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from executor_service.domain.enums import ArtifactStatus, ArtifactType
 from executor_service.domain.runtime import (
+    RuntimeFileMetadata,
     RuntimeStorage,
     RuntimeStorageSnapshot,
 )
@@ -25,7 +26,11 @@ from executor_service.infrastructure.artifacts.persistence import (
 from executor_service.infrastructure.artifacts.validation import (
     ARTIFACT_DIRECTORY_TYPES,
 )
-from executor_service.infrastructure.execution_leases import ExecutionLease
+from executor_service.infrastructure.execution_leases import (
+    CancellationLease,
+    ExecutionLease,
+    RecoveredExecution,
+)
 from executor_service.infrastructure.workspace import ExecutionWorkspace
 
 
@@ -67,9 +72,14 @@ class ExecutionArtifactManager:
         *,
         driver: RuntimeStorage,
         workspace: ExecutionWorkspace,
-        lease: ExecutionLease,
+        lease: ExecutionLease | CancellationLease | RecoveredExecution,
+        saved: RuntimeFileMetadata | None = None,
     ) -> list[UUID]:
-        metadata = await driver.file_metadata(workspace.notebook_path)
+        """Register the notebook file; ``saved`` is what its save reported.
+
+        A Runtime that reported nothing is asked for the file's metadata.
+        """
+        metadata = saved or await driver.file_metadata(workspace.notebook_path)
         descriptor = runtime_file_descriptor(
             metadata,
             ArtifactType.NOTEBOOK,

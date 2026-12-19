@@ -144,9 +144,11 @@ class InMemoryRuntimeStorage:
 
     async def write_notebook(
         self, path: str, notebook: dict[str, Any]
-    ) -> None:
+    ) -> RuntimeFileMetadata | None:
+        # Like an older Runtime, the save reports nothing about the file.
         type(self).notebooks[path] = notebook
         type(self).put_runtime_file(path, json.dumps(notebook).encode())
+        return None
 
     async def read_notebook(self, path: str) -> dict[str, Any]:
         return type(self).notebooks[path]

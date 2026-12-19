@@ -46,6 +46,9 @@ from executor_service.infrastructure.execution_worker.event_writer import (
 from executor_service.infrastructure.execution_worker.lease_heartbeat import (
     LeaseHeartbeatManager,
 )
+from executor_service.infrastructure.execution_worker.notebook_projector import (
+    NotebookProjector,
+)
 from executor_service.infrastructure.execution_worker.runtime_cleanup import (
     best_effort_session_stop,
 )
@@ -71,24 +74,32 @@ class CancellationProcessor:
         claimer: ExecutionClaimer,
         lease_heartbeat: LeaseHeartbeatManager,
         driver_provider: RuntimeDriverProvider,
+        notebook_projector: NotebookProjector,
     ) -> None:
         self._session_factory = session_factory
         self._claimer = claimer
         self._lease_heartbeat = lease_heartbeat
         self._driver_provider = driver_provider
+        self._notebook_projector = notebook_projector
         self._diagnostics = DiagnosticRecorder(session_factory)
 
-    async def cancel(self, execution_id: UUID) -> None:
+    async def cancel(self, execution_id: UUID) -> bool:
+        """Stop and end the Execution; True once this Worker has ended it."""
         work = await self._claimer.claim_cancellation(execution_id)
         if work is None:
-            return
+            return False
         heartbeat = asyncio.create_task(
             self._lease_heartbeat.run_cancellation(work.lease),
             name=f"cancellation-heartbeat-{execution_id}",
         )
         try:
             cleanup_status = await self._stop_cancelled_runtime(work)
+            # The stopped run skipped its notebook: save what it ran.
+            await self._notebook_projector.project_stopped(
+                self._driver_provider, work.lease
+            )
             await self.finalize(work.lease, cleanup_status)
+            return True
         except ExecutionLeaseLostError:
             logger.info(
                 "Cancellation Worker lost ownership; discarding its result"
@@ -105,6 +116,7 @@ class CancellationProcessor:
         finally:
             heartbeat.cancel()
             await asyncio.gather(heartbeat, return_exceptions=True)
+        return False
 
     async def _stop_cancelled_runtime(
         self, work: CancellationWork

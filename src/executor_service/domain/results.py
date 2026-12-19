@@ -59,6 +59,8 @@ class StepResultDescriptor:
 class StepResultProjection:
     outputs: list[dict[str, object]]
     execution_count: int | None
+    # Why the Step was stopped before its code finished, if it was.
+    interruption: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -94,6 +94,7 @@ def _service(
     notebook_path: str
     | None = "users/u/executions/e/notebooks/execution.ipynb",
     pool: RuntimePool = RuntimePool.INTERACTIVE,
+    projection_status: str = "SUCCEEDED",
 ) -> tuple[ExecutionNotebookQueryService, NotebookStorage, UUID, UUID]:
     execution_id = uuid4()
     target_id = uuid4()
@@ -103,6 +104,7 @@ def _service(
         runtime_pool=pool,
         runtime_target_id=target_id,
         notebook_path=notebook_path,
+        notebook_projection_status=projection_status,
     )
     storage = NotebookStorage(notebook)
     return (
@@ -202,6 +204,20 @@ async def test_notebook_read_requires_persisted_notebook_path() -> None:
 
     with pytest.raises(ExecutionNotebookNotAvailableError):
         await service.read_notebook(execution_id)
+
+
+async def test_notebook_is_not_read_before_its_first_save() -> None:
+    # The path is known once the kernel starts; the file is written only
+    # when the first Operation ends.
+    service, storage, execution_id, _ = _service(
+        _notebook(), projection_status="NOT_STARTED"
+    )
+
+    with pytest.raises(
+        ExecutionNotebookNotAvailableError, match="not available yet"
+    ):
+        await service.read_notebook(execution_id)
+    assert storage.pools == []
 
 
 async def test_notebook_indices_and_shape_are_validated() -> None:

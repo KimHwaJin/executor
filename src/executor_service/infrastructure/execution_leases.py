@@ -33,6 +33,18 @@ class CancellationLease:
     fencing_token: int
 
 
+@dataclass(frozen=True, slots=True)
+class RecoveredExecution:
+    """An Execution that lease recovery failed; no Worker owns it now.
+
+    ``fencing_token`` is the one recovery left it with. A retry takes it
+    out of FAILED, so whoever holds this can no longer write to it.
+    """
+
+    execution_id: UUID
+    fencing_token: int
+
+
 async def require_active_lease(
     session: AsyncSession,
     lease: ExecutionLease,
@@ -107,4 +119,42 @@ async def require_active_cancellation_lease(
             f"longer owned by {lease.owner} at fence "
             f"{lease.fencing_token}."
         )
+    return execution
+
+
+async def require_owned_execution(
+    session: AsyncSession,
+    lease: ExecutionLease | CancellationLease | RecoveredExecution,
+    *,
+    allowed_statuses: tuple[ExecutionStatus, ...] = (ExecutionStatus.RUNNING,),
+) -> ExecutionORM:
+    """Lock the Execution while ``lease`` may still write to it.
+
+    ``allowed_statuses`` applies to the Worker running it. The Worker
+    cancelling it owns it only while cancellation is requested, and a
+    recovered one may be written only until it is retried.
+    """
+
+    if isinstance(lease, CancellationLease):
+        return await require_active_cancellation_lease(session, lease)
+    if isinstance(lease, RecoveredExecution):
+        execution = await session.scalar(
+            select(ExecutionORM)
+            .where(
+                ExecutionORM.id == lease.execution_id,
+                ExecutionORM.status == ExecutionStatus.FAILED,
+                ExecutionORM.lease_owner.is_(None),
+                ExecutionORM.fencing_token == lease.fencing_token,
+            )
+            .with_for_update()
+        )
+        if execution is None:
+            raise ExecutionLeaseLostError(
+                f"Execution {lease.execution_id} is no longer the failed "
+                f"run recovery left at fence {lease.fencing_token}."
+            )
+        return execution
+    execution, _attempt = await require_active_lease(
+        session, lease, allowed_statuses=allowed_statuses
+    )
     return execution

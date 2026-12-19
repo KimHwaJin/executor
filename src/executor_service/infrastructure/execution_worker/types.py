@@ -44,6 +44,8 @@ class CancellationWork:
 class ExpiredLeaseRecovery:
     execution_count: int
     cleanup_targets: tuple[RuntimeObservation, ...]
+    # Failed runs whose notebook does not yet hold what they ran.
+    notebooks: tuple[RuntimeObservation, ...] = ()
 
 
 class StoredRuntimeExecutionError(RuntimeExecutionError):

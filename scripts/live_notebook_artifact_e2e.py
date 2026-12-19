@@ -1,4 +1,4 @@
-"""Real REST/Jupyter smoke for live notebook discovery and atomic downloads.
+"""Real REST/Jupyter smoke for the notebook a run leaves and its downloads.
 
 Run through redis_compatibility_lifecycle_smoke with disposable dependencies.
 Creates SINGLE/MULTI executions; never resets user DBs, Streams or files.
@@ -121,35 +121,27 @@ async def main() -> None:
             )
             eid = receipt["execution_id"]
             await wait(eid, {"RUNNING"})
-            # RUNNING starts before preparation; wait for the first saved file.
-            for _ in range(100):
-                rows = await request("GET", f"/executions/{eid}/artifacts")
-                if any(r["type"] == "NOTEBOOK" for r in rows["items"]):
-                    break
-                await asyncio.sleep(0.1)
-            first = await notebook(eid)
-            artifact_id = first["artifact_id"]
-            initial = await download(artifact_id)
-            assert not initial["cells"][0]["outputs"], initial
+            # Nothing is saved before or while the code runs.
+            rows = await request("GET", f"/executions/{eid}/artifacts")
+            assert not any(r["type"] == "NOTEBOOK" for r in rows["items"]), (
+                rows
+            )
             if outcome == "cancel":
                 await command(eid, "cancel")
                 cancelled = await wait(eid, TERMINAL)
                 assert cancelled["state"]["status"] == "CANCELLED"
+                artifact_id = (await notebook(eid))["artifact_id"]
+                saved = await download(artifact_id)
+                # A stopped run keeps its code; a cell that never ran stays
+                # without output.
+                assert [cell["source"] for cell in saved["cells"]] == [
+                    slow,
+                    code,
+                ], saved
+                assert not saved["cells"][1]["outputs"], saved
             else:
-                deadline = monotonic() + 90
-                while monotonic() < deadline:
-                    # Parallel readers span notebook replacement during Steps.
-                    await asyncio.gather(
-                        *(download(artifact_id) for _ in range(4))
-                    )
-                    current = await state(eid)
-                    if current["state"]["status"] in TERMINAL | {
-                        "WAITING_FOR_OPERATION"
-                    }:
-                        break
-                    await asyncio.sleep(0.15)
-                else:
-                    raise TimeoutError(current)
+                current = await wait(eid, TERMINAL | {"WAITING_FOR_OPERATION"})
+                artifact_id = (await notebook(eid))["artifact_id"]
                 saved = await download(artifact_id)
                 assert saved["cells"][0]["outputs"]
                 if outcome == "retry":
@@ -159,8 +151,24 @@ async def main() -> None:
                         for output in saved["cells"][1]["outputs"]
                     )
                     await command(eid, "retry")
-                    finished = await wait(eid, TERMINAL)
+                    deadline = monotonic() + 90
+                    while monotonic() < deadline:
+                        # Parallel readers span the notebook's replacement.
+                        await asyncio.gather(
+                            *(download(artifact_id) for _ in range(4))
+                        )
+                        finished = await state(eid)
+                        if finished["state"]["status"] in TERMINAL:
+                            break
+                        await asyncio.sleep(0.15)
+                    else:
+                        raise TimeoutError(finished)
                     assert finished["state"]["status"] == "SUCCEEDED"
+                    rerun = await download(artifact_id)
+                    assert not any(
+                        output["output_type"] == "error"
+                        for output in rerun["cells"][1]["outputs"]
+                    ), rerun
                 elif mode == "MULTI":
                     assert current["state"]["status"] == (
                         "WAITING_FOR_OPERATION"

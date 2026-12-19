@@ -100,12 +100,19 @@ class FilesystemStepResultStore:
         execution_count = manifest.get("execution_count")
         if execution_count is not None and type(execution_count) is not int:
             raise ResultStorageError("Step result execution count is invalid.")
+        reason = manifest.get("error_message")
         return StepResultProjection(
             outputs=[
                 self._codec.notebook_output(manifest_path.parent, output)
                 for output in outputs
             ],
             execution_count=execution_count,
+            interruption=(
+                (reason if isinstance(reason, str) and reason else None)
+                or "Execution was stopped before the Step finished."
+            )
+            if manifest.get("state") == "ABORTED"
+            else None,
         )
 
     def begin(

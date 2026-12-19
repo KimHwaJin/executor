@@ -20,8 +20,8 @@ from executor_service.domain.enums import RuntimeAbortStatus
 from executor_service.domain.runtime import (
     RuntimeDriverError,
     RuntimeExecutionError,
+    RuntimeFileMetadata,
     RuntimeKernelUsage,
-    RuntimeNotebookSourceCell,
     RuntimeOutputLimitExceededError,
     RuntimeOutputRecord,
     RuntimeSessionLostError,
@@ -294,7 +294,7 @@ async def test_runtime_storage_contract_uses_jupyter_server_apis() -> None:
         snapshot = await driver.artifact_snapshot("users/u/executions/e")
         metadata = await driver.file_metadata(snapshot.files[0].path)
         manifest = await driver.read_manifest("users/u/executions/e", 0)
-        await driver.write_notebook(
+        saved = await driver.write_notebook(
             "users/u/executions/e/notebooks/execution.ipynb", {"cells": []}
         )
         await driver.write_text(
@@ -312,6 +312,8 @@ async def test_runtime_storage_contract_uses_jupyter_server_apis() -> None:
 
     assert snapshot.manifest_size == 30
     assert metadata.checksum_sha256 == "a" * 64
+    # This acknowledgement is an older Runtime's: it carries no metadata.
+    assert saved is None
     assert manifest == b"{}\n"
     assert notebook == {"cells": []}
     assert streamed == b"2345"
@@ -388,68 +390,6 @@ async def test_request_reports_safe_transport_failure_context() -> None:
     )
     assert "sensitive" not in message
     assert "secret" not in message
-
-
-async def test_jupyter_prepares_notebook_source_cells_before_execution() -> (
-    None
-):
-    requests: list[httpx.Request] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        requests.append(request)
-        return httpx.Response(
-            200,
-            json={
-                "notebook_path": (
-                    "users/u/projects/p/sessions/s/executions/e/"
-                    "notebooks/execution.ipynb"
-                ),
-                "prepared_cell_count": 1,
-                "total_cell_count": 1,
-            },
-        )
-
-    driver = JupyterRuntimeDriver("http://jupyter.invalid", "secret")
-    await driver._client.aclose()
-    driver._client = httpx.AsyncClient(
-        transport=httpx.MockTransport(handler),
-        base_url="http://jupyter.invalid",
-        headers={"Authorization": "token secret"},
-    )
-    workspace_path = "users/u/projects/p/sessions/s/executions/e"
-    execution_id = UUID("11111111-1111-4111-8111-111111111111")
-    operation_id = UUID("22222222-2222-4222-8222-222222222222")
-    step_id = UUID("33333333-3333-4333-8333-333333333333")
-    try:
-        result = await driver.prepare_notebook(
-            workspace_path,
-            execution_id,
-            "basic",
-            (
-                RuntimeNotebookSourceCell(
-                    sequence=0,
-                    operation_id=operation_id,
-                    step_id=step_id,
-                    source="print('prepared')",
-                ),
-            ),
-        )
-    finally:
-        await driver.close()
-
-    assert result.prepared_cell_count == 1
-    assert result.total_cell_count == 1
-    assert requests[0].url.path.endswith("/storage/notebooks/prepare")
-    payload = json.loads(requests[0].content)
-    assert payload["execution_id"] == str(execution_id)
-    assert payload["cells"] == [
-        {
-            "sequence": 0,
-            "operation_id": str(operation_id),
-            "step_id": str(step_id),
-            "source": "print('prepared')",
-        }
-    ]
 
 
 def test_output_record_mapping_preserves_jupyter_mime_semantics() -> None:
@@ -1231,3 +1171,42 @@ async def test_list_session_ids_rejects_an_invalid_response(payload) -> None:
             await driver.list_session_ids()
     finally:
         await driver.close()
+
+
+async def test_jupyter_notebook_save_reports_the_saved_file() -> None:
+    path = "users/u/executions/e/notebooks/execution.ipynb"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path.endswith("/notebooks/project")
+        return httpx.Response(
+            200,
+            json={
+                "notebook_path": path,
+                "cell_count": 0,
+                "checksum_sha256": "b" * 64,
+                "name": "execution.ipynb",
+                "size_bytes": 42,
+                "modified_ns": 7,
+                "media_type": None,
+            },
+        )
+
+    driver = JupyterRuntimeDriver("http://jupyter.invalid", "secret")
+    await driver._client.aclose()
+    driver._client = httpx.AsyncClient(
+        transport=httpx.MockTransport(handler),
+        base_url="http://jupyter.invalid",
+    )
+    try:
+        saved = await driver.write_notebook(path, {"cells": []})
+    finally:
+        await driver.close()
+
+    assert saved == RuntimeFileMetadata(
+        path=path,
+        name="execution.ipynb",
+        size_bytes=42,
+        modified_ns=7,
+        media_type=None,
+        checksum_sha256="b" * 64,
+    )

@@ -82,6 +82,9 @@ class _MultiJob:
     driver: RuntimeDriver
     heartbeat: ExecutionLeaseWatch
     runtime_session_id: str | None
+    # Set once the folder exists on the Target, so a notebook can be
+    # saved there.
+    workspace: ExecutionWorkspace | None = None
     # The Step whose result is not yet committed; another Worker can take
     # it over when this one stops.
     run_in_flight: StepRun | None = None
@@ -135,7 +138,8 @@ class MultiExecutionRunner:
         target: RuntimeTargetORM,
         lease: ExecutionLease,
         handover: StepHandover | None = None,
-    ) -> None:
+    ) -> bool:
+        """Run the Operation; False if it went back to the queue instead."""
         driver = self._driver_provider.create(target)
         job = _MultiJob(
             execution,
@@ -150,7 +154,7 @@ class MultiExecutionRunner:
         except asyncio.CancelledError:
             if job.heartbeat.lost:
                 if self._steps.release_lost_lease(lease, job.heartbeat):
-                    return
+                    return False
                 raise
             if not await self._steps.hand_off_cancelled(
                 lease, job.run_in_flight
@@ -170,6 +174,7 @@ class MultiExecutionRunner:
             raise
         except ExecutionLeaseLostError:
             self._steps.log_lease_lost(lease)
+            return False
         except Exception as exc:
             if (
                 not execution.finalization_requested
@@ -178,11 +183,12 @@ class MultiExecutionRunner:
                 )
             ):
                 # Nothing ran yet: another Target can start the Execution.
-                return
+                return False
             await self._finish_failed(job, exc)
         finally:
             await job.heartbeat.stop()
             await driver.close()
+        return True
 
     async def _run_operation(
         self, job: _MultiJob, handover: StepHandover | None
@@ -191,6 +197,7 @@ class MultiExecutionRunner:
         workspace = self._workspace.plan(execution)
         taken_over: StepRun | None = None
         if handover is not None:
+            job.workspace = workspace
             taken_over = await self._step_executor.load_run(lease)
         else:
             await self._open_session(job, workspace)
@@ -217,17 +224,6 @@ class MultiExecutionRunner:
             step.sequence: self._step_executor.source_reference(step)
             for step in pending_steps
         }
-        if taken_over is None:
-            await self._notebook_projector.prepare(
-                driver,
-                lease,
-                execution.id,
-                profile,
-                workspace,
-                pending_steps,
-                job.target.id,
-                source_references,
-            )
         for pending in pending_steps:
             source_reference = source_references[pending.sequence]
             code = await self._result_store.read_source(source_reference)
@@ -268,6 +264,7 @@ class MultiExecutionRunner:
         await self._steps.prepare_workspace(
             job.driver, job.execution, workspace, job.target.id
         )
+        job.workspace = workspace
         if job.runtime_session_id is None:
             job.runtime_session_id = await self._steps.reserve_session(
                 job.driver, job.lease
@@ -465,6 +462,14 @@ class MultiExecutionRunner:
             target_id=job.target.id,
             runtime_session_id=job.runtime_session_id,
         )
+        if job.workspace is not None:
+            await self._steps.keep_failure_notebook(
+                job.driver,
+                job.workspace,
+                job.execution.runtime_profile,
+                job.lease,
+                exc,
+            )
         await self._finalizer.finalize(
             job.lease,
             ExecutionStatus.FAILED,

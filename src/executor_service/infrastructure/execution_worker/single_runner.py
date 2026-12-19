@@ -91,6 +91,10 @@ class _SingleJob:
     heartbeat: ExecutionLeaseWatch
     runtime_session_id: str | None = None
     workspace: ExecutionWorkspace | None = None
+    # The folder exists on the Target, so a notebook can be saved there.
+    workspace_ready: bool = False
+    # The notebook already holds the failure that is ending this run.
+    notebook_kept: bool = False
     # The Step whose result is not yet committed; another Worker can take
     # it over when this one stops.
     run_in_flight: StepRun | None = None
@@ -141,7 +145,8 @@ class SingleExecutionRunner:
         target: RuntimeTargetORM,
         lease: ExecutionLease,
         handover: StepHandover | None = None,
-    ) -> None:
+    ) -> bool:
+        """Run the Execution; False if it went back to the queue instead."""
         driver = self._driver_provider.create(target)
         job = _SingleJob(
             execution,
@@ -151,11 +156,11 @@ class SingleExecutionRunner:
             self._lease_heartbeat.watch_execution(lease),
         )
         try:
-            await self._run_steps(job, handover)
+            return await self._run_steps(job, handover)
         except asyncio.CancelledError:
             if job.heartbeat.lost:
                 if self._steps.release_lost_lease(lease, job.heartbeat):
-                    return
+                    return False
                 raise
             if not await self._steps.hand_off_cancelled(
                 lease, job.run_in_flight
@@ -180,31 +185,35 @@ class SingleExecutionRunner:
             await self._finish_aborted(job, exc)
         except ExecutionLeaseLostError:
             self._steps.log_lease_lost(lease)
+            return False
         except Exception as exc:
             if await self._steps.requeue_unstarted(
                 lease, target.id, driver, job.runtime_session_id, exc
             ):
                 # Nothing ran yet: another Target can start the Execution.
-                return
+                return False
             await self._finish_failed(job, exc)
         finally:
             await job.heartbeat.stop()
             await driver.close()
+        return True
 
     async def _run_steps(
         self, job: _SingleJob, handover: StepHandover | None
-    ) -> None:
+    ) -> bool:
+        """Run every remaining Step; False if the retry was deferred."""
         execution, lease = job.execution, job.lease
         resume = handover is None and self._resumes_retained_session(execution)
         if resume:
             job.runtime_session_id = execution.runtime_session_id
             if not await self._retained_session_ready(job):
-                return
+                return False
         workspace = job.workspace = self._workspace.plan(execution)
         cells = await self._read_cells(execution)
         taken_over: StepRun | None = None
         if handover is not None:
             job.runtime_session_id = execution.runtime_session_id
+            job.workspace_ready = True
             taken_over = await self._step_executor.load_run(lease)
             start_sequence: int | None = taken_over.sequence
         else:
@@ -232,6 +241,7 @@ class SingleExecutionRunner:
         await self._steps.complete_session(
             job.driver, runtime_session_id, lease, job.target.id
         )
+        return True
 
     @staticmethod
     def _resumes_retained_session(execution: Execution) -> bool:
@@ -287,7 +297,7 @@ class SingleExecutionRunner:
     async def _open_session(
         self, job: _SingleJob, cells: _Cells, resume: bool
     ) -> int | None:
-        """Prepare the workspace and notebook, then start or reuse a kernel.
+        """Prepare the workspace, then start or reuse a kernel.
 
         Returns the sequence of the first Step to run.
         """
@@ -298,17 +308,8 @@ class SingleExecutionRunner:
         await self._steps.prepare_workspace(
             driver, execution, workspace, job.target.id
         )
+        job.workspace_ready = True
         await self._step_executor.ensure_count(lease, len(cells.code))
-        await self._notebook_projector.prepare(
-            driver,
-            lease,
-            execution.id,
-            execution.runtime_profile,
-            workspace,
-            execution.steps,
-            job.target.id,
-            cells.sources,
-        )
         if not resume:
             job.runtime_session_id = await self._steps.reserve_session(
                 driver, lease
@@ -388,6 +389,7 @@ class SingleExecutionRunner:
                 sequence,
                 step_run.artifact_baseline,
             )
+            job.notebook_kept = True
             raise
         except StoredStepFailure as exc:
             job.failed_sequence = sequence
@@ -478,6 +480,18 @@ class SingleExecutionRunner:
             and job.failed_sequence is not None
         )
         failure_type, retry_strategy = failure_policy(exc, retain_session)
+        if (
+            job.workspace is not None
+            and job.workspace_ready
+            and not job.notebook_kept
+        ):
+            await self._steps.keep_failure_notebook(
+                job.driver,
+                job.workspace,
+                job.execution.runtime_profile,
+                job.lease,
+                exc,
+            )
         await self._finalizer.finalize(
             job.lease,
             ExecutionStatus.FAILED,
