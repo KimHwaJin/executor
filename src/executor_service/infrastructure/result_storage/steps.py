@@ -226,7 +226,7 @@ class FilesystemStepResultStore:
             "completed_at": completed_at,
         }
         # Everything the sealed result needs becomes durable here.
-        atomic_json_write(
+        body = atomic_json_write(
             partial / "manifest.json", manifest, sync_directory=False
         )
         fsync_directory(partial / "outputs")
@@ -234,13 +234,21 @@ class FilesystemStepResultStore:
         os.replace(partial, final)
         fsync_directory(final.parent)
         del self._open[partial]
-        return self.load_terminal_descriptor(final)
+        # Described from the bytes just written, not read back from
+        # shared storage.
+        return self._terminal_descriptor(final / "manifest.json", body)
 
     def load_terminal_descriptor(
         self, directory: Path
     ) -> StepResultDescriptor:
         manifest_path = directory / "manifest.json"
-        body = manifest_path.read_bytes()
+        return self._terminal_descriptor(
+            manifest_path, manifest_path.read_bytes()
+        )
+
+    def _terminal_descriptor(
+        self, manifest_path: Path, body: bytes
+    ) -> StepResultDescriptor:
         try:
             value = json.loads(body)
         except json.JSONDecodeError as exc:

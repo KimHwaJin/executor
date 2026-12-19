@@ -14,17 +14,16 @@ from executor_service.infrastructure.result_storage.errors import (
 
 def atomic_json_write(
     path: Path, value: dict[str, Any], *, sync_directory: bool = True
-) -> None:
-    atomic_write(
-        path,
-        json.dumps(
-            value,
-            sort_keys=True,
-            separators=(",", ":"),
-            ensure_ascii=False,
-        ).encode("utf-8"),
-        sync_directory=sync_directory,
-    )
+) -> bytes:
+    """Write ``value`` as JSON and return the bytes that were written."""
+    body = json.dumps(
+        value,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    ).encode("utf-8")
+    atomic_write(path, body, sync_directory=sync_directory)
+    return body
 
 
 def atomic_write(

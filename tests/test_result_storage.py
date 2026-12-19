@@ -607,6 +607,45 @@ async def test_source_snapshot_in_the_earlier_layout_is_still_read(
 
 
 @pytest.mark.asyncio
+async def test_sealed_result_is_described_without_reading_it_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = FilesystemExecutionResultStore(tmp_path)
+    identity = _identity()
+    source = await store.snapshot_source(
+        identity.execution_id,
+        identity.operation_id,
+        identity.step_id,
+        "print(1)",
+    )
+    await store.begin_step_result(identity, source)
+    await store.append_step_outputs(
+        identity, expected_offset=0, records=(_text_record(),)
+    )
+    reads: list[Path] = []
+    read_bytes = Path.read_bytes
+
+    def counted(path: Path) -> bytes:
+        reads.append(path)
+        return read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", counted)
+    sealed = await store.finalize_step_result(identity, execution_count=1)
+    assert not reads
+
+    # What it says is what a later reader finds in storage.
+    body = read_bytes(tmp_path / sealed.reference.relative_path)
+    assert sealed.reference.size_bytes == len(body)
+    assert sealed.reference.checksum_sha256 == (
+        hashlib.sha256(body).hexdigest()
+    )
+    assert await store.finalize_step_result(identity, execution_count=1) == (
+        sealed
+    )
+    assert len(reads) == 1
+
+
+@pytest.mark.asyncio
 async def test_source_and_sealed_result_are_read_from_storage_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
